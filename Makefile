@@ -1,0 +1,282 @@
+# === Makefile for Kite =========================================================
+# The same targets and habits as Home IO Control: `make check` before presenting a change,
+# `make format` before committing. The host-build block below is copied from
+# Home IO Control's Makefile and may diverge where the firmware needs it.
+.DEFAULT_GOAL := check
+
+
+# === Bridle release ===========================================================
+# The generated C++ headers of one Bridle release are committed (src/bridle/, tests/bridle/) and named by
+# BRIDLE_VERSION; scripts/bridle-update.sh is the only thing that writes them. The Python tools (bench
+# scripts, conformance runner, session tools) come from the release's wheel, pinned in
+# scripts/requirements-dev.txt, into a venv under build/tools/. Until the release exists on GitHub,
+# BRIDLE_WHEEL=<path of the wheel from the Bridle checkout's `make release`> installs the same file (the hash
+# must equal BRIDLE_VERSION's); without it, the sibling checkout's ../bridle/dist/ is used when its wheel is that file.
+TOOLS_VENV := build/tools/venv
+PY := $(TOOLS_VENV)/bin/python
+BRIDLE_WHEEL ?=
+
+$(TOOLS_VENV)/.stamp: scripts/requirements-dev.txt BRIDLE_VERSION
+	@rm -rf $(TOOLS_VENV) && python3 -m venv $(TOOLS_VENV)
+	@want=$$(sed -n 's/^wheel_sha256=//p' BRIDLE_VERSION); wheel="$(BRIDLE_WHEEL)"; \
+	if [ -n "$$wheel" ]; then \
+	  [ "$$(sha256sum "$$wheel" | cut -d' ' -f1)" = "$$want" ] || { echo "BRIDLE_WHEEL is not the wheel BRIDLE_VERSION names"; exit 1; }; \
+	else \
+	  for c in ../bridle/dist/bridle_protocol-*.whl; do \
+	    [ -f "$$c" ] && [ "$$(sha256sum "$$c" | cut -d' ' -f1)" = "$$want" ] && wheel="$$c"; \
+	  done; \
+	fi; \
+	if [ -n "$$wheel" ]; then grep -v '^bridle-protocol @' scripts/requirements-dev.txt | $(TOOLS_VENV)/bin/pip install -q -r /dev/stdin "$$wheel"; \
+	else $(TOOLS_VENV)/bin/pip install -q -r scripts/requirements-dev.txt \
+	  || { echo "tools: the pinned Bridle wheel cannot be downloaded (a private release needs BRIDLE_WHEEL=<wheel>)"; exit 1; }; fi
+	@touch $@
+
+tools: $(TOOLS_VENV)/.stamp
+
+# The committed headers and the wheel pin are the ones BRIDLE_VERSION names (no network).
+bridle-check:
+	@scripts/bridle-update.sh --check
+
+clean-tools:
+	rm -rf $(TOOLS_VENV)
+
+
+# === QA targets ===============================================================
+# The generated Bridle headers (src/bridle, tests/bridle) are not Kite's formatting: Home IO Control formats the same
+# files differently, so they are left as generated.
+CPP_FILES = $(shell find src tests sim -type f \( -name '*.cpp' -o -name '*.h' \) -not -path 'src/bridle/*' -not -path 'tests/bridle/*' 2>/dev/null)
+
+# clang-format on .h/.cpp only: it silently corrupts Python.
+format:
+	clang-format -i $(CPP_FILES)
+
+format-check:
+	clang-format --dry-run --Werror $(CPP_FILES)
+
+yamllint:
+	yamllint .github/workflows/ .yamllint
+
+# The portable core, the HAL and the chip models under the host flags; the firmware adds only the
+# ports and main.cpp. The simulator and the tests are not tidied: they are host-only code.
+# src/bridle and tests/bridle are generated: the header filter names Kite's own directories only.
+clang-tidy:
+	clang-tidy --quiet --warnings-as-errors='*' --header-filter='src/(core|hal|models)/' $(CORE_SRCS) $(MODEL_SRCS) -- $(HOST_CXXFLAGS)
+
+include-graph:
+	@python3 scripts/check-include-graph.py
+	@python3 scripts/check_include_graph_test.py
+
+script-test: tools
+	@python3 scripts/pio_version_test.py
+	@python3 scripts/pio_upload_wait_test.py
+	@python3 scripts/upload_test.py
+	@python3 scripts/makefile_test.py
+	@$(PY) scripts/bench_test.py
+	@$(PY) scripts/bench868_test.py
+	@$(PY) scripts/session_replay_test.py
+	@$(PY) scripts/fuzz_seeds_test.py
+	@python3 scripts/check_doxygen_test.py
+	@python3 scripts/check_docs_test.py
+
+docs-link-check:
+	@python3 scripts/check-docs-links.py
+
+docs-prose-check:
+	@python3 scripts/check-docs-prose.py
+
+doxygen-check:
+	@python3 scripts/check-doxygen.py
+
+
+# === Host unit tests (copied from home_io_control, adapted) ===================
+CORE_SRCS := $(shell find src/core -name '*.cpp')
+# Chip models (plain data and pure functions) and the simulator library (everything in sim/ except
+# its executable's main.cpp) build into the host tests with the core.
+MODEL_SRCS := $(shell find src/models -name '*.cpp' 2>/dev/null)
+SIM_SRCS := $(filter-out sim/main.cpp,$(shell find sim -name '*.cpp' 2>/dev/null))
+# The SX1262 port is chip logic over hal::SpiBus, so it builds and is tested on the host; only the bus
+# it runs over (src/ports/nrf52840/spim_bus) is register code.
+SX1262_PORT_SRCS := $(shell find src/ports/sx1262 -name '*.cpp' 2>/dev/null)
+TEST_SRCS := $(sort $(shell find tests/unit tests/sim -name '*_test.cpp' 2>/dev/null))
+INCLUDES := -Isrc -Isrc/bridle -I. -Itests -Itests/bridle
+
+HOST_VARIANT ?= default
+HOST_BUILD_DIR := build/host/$(HOST_VARIANT)
+HOST_OBJ_DIR := $(HOST_BUILD_DIR)/obj
+HOST_EXTRA_FLAGS ?=
+# -std=c++17: the core is portable C++17 and builds for the firmware under the same rules.
+# -Werror: every host warning fails the build, as in Home IO Control; CI's runner is pinned.
+HOST_CXXFLAGS := -std=c++17 -Wall -Wextra -Wpedantic -Werror $(INCLUDES) $(HOST_EXTRA_FLAGS)
+
+HOST_SRCS := $(CORE_SRCS) $(MODEL_SRCS) $(SX1262_PORT_SRCS) $(SIM_SRCS) $(TEST_SRCS)
+HOST_OBJS := $(patsubst %.cpp,$(HOST_OBJ_DIR)/%.o,$(HOST_SRCS))
+HOST_DEPS := $(HOST_OBJS:.o=.d)
+HOST_TEST_BIN := $(HOST_BUILD_DIR)/test_kite
+
+$(HOST_OBJ_DIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	g++ $(HOST_CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(HOST_TEST_BIN): $(HOST_OBJS)
+	g++ $(HOST_CXXFLAGS) $^ -lgtest -lgtest_main -pthread -o $@
+
+-include $(HOST_DEPS)
+
+host-run: $(HOST_TEST_BIN)
+	@echo "Running tests ($(HOST_VARIANT))..."
+	@UBSAN_OPTIONS=print_stacktrace=1 ./$(HOST_TEST_BIN)
+
+unit-test:
+	@$(MAKE) --no-print-directory -j$(shell nproc) host-run
+
+ASAN_HOST_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all -g -O1 -fno-omit-frame-pointer
+
+unit-test-asan:
+	@$(MAKE) --no-print-directory -j$(shell nproc) HOST_VARIANT=asan HOST_EXTRA_FLAGS="$(ASAN_HOST_FLAGS)" host-run
+
+clean-host:
+	rm -rf build/host
+
+clean-sim:
+	rm -rf build/sim
+
+
+# === The simulator and the conformance run ===================================
+# kite-sim is the core on the simulated world (sim/), driven over the control channel of spec
+# §11.1. It builds in its own object tree with development log levels (KITE_LOG_LEVEL 4), so check C16
+# has logs to drop; the unit tests keep the release level.
+SIM_BUILD_DIR := build/sim
+SIM_BIN := $(SIM_BUILD_DIR)/kite-sim
+SIM_TRACE := $(SIM_BUILD_DIR)/conformance.trace
+SIM_ALL_SRCS := $(CORE_SRCS) $(MODEL_SRCS) $(SIM_SRCS) sim/main.cpp
+SIM_OBJS := $(patsubst %.cpp,$(SIM_BUILD_DIR)/obj/%.o,$(SIM_ALL_SRCS))
+SIM_OPT ?= -O2
+SIM_CXXFLAGS := -std=c++17 $(SIM_OPT) -Wall -Wextra -Wpedantic -Werror $(INCLUDES) -DKITE_LOG_LEVEL=4 $(SIM_EXTRA_FLAGS)
+
+$(SIM_BUILD_DIR)/obj/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	g++ $(SIM_CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(SIM_BIN): $(SIM_OBJS)
+	g++ $(SIM_CXXFLAGS) $^ -o $@
+
+-include $(SIM_OBJS:.o=.d)
+
+sim:
+	@$(MAKE) --no-print-directory -j$(shell nproc) $(SIM_BIN)
+
+# The Bridle conformance runner (`bridle-conformance`) drives the simulator through every check and scenario, and the
+# result must be exactly the expected one (a check that turns into a skip fails); the trace it
+# leaves is then checked against every rule a trace can show.
+conformance-sim: sim tools
+	$(TOOLS_VENV)/bin/bridle-conformance --expect tests/conformance_sim_expected.txt --sim $(SIM_BIN) --trace $(SIM_TRACE)
+	$(TOOLS_VENV)/bin/bridle-session check $(SIM_TRACE)
+
+
+# The recorded host sessions (tests/corpus/sessions/) must match the schema and their own hex, then are replayed into the simulator.
+session-replay: sim tools
+	$(TOOLS_VENV)/bin/bridle-session validate tests/corpus/sessions/*.yaml
+	$(PY) scripts/session_replay.py --sim $(SIM_BIN)
+
+# === Coverage of the portable core ===========================================
+# The host tests and the conformance run both execute src/core, so both count: the tests build with
+# gcov instrumentation into build/coverage/host, the simulator into build/coverage/sim, and gcovr
+# merges what the two wrote. The report (build/coverage/coverage.txt) lists every line of src/core
+# that neither ran. Informational, not part of `make check`; COVERAGE_MIN is the line coverage below
+# which the target fails.
+COVERAGE_DIR := build/coverage
+COVERAGE_MIN ?= 90
+COVERAGE_FLAGS := --coverage -O0
+
+coverage: tools
+	rm -rf $(COVERAGE_DIR) build/host/coverage
+	@$(MAKE) --no-print-directory -j$(shell nproc) HOST_VARIANT=coverage HOST_EXTRA_FLAGS="$(COVERAGE_FLAGS)" host-run
+	@$(MAKE) --no-print-directory -j$(shell nproc) SIM_BUILD_DIR=$(COVERAGE_DIR)/sim SIM_OPT=-O0 SIM_EXTRA_FLAGS="--coverage" \
+	  $(COVERAGE_DIR)/sim/kite-sim
+	$(TOOLS_VENV)/bin/bridle-conformance --expect tests/conformance_sim_expected.txt --sim $(COVERAGE_DIR)/sim/kite-sim > /dev/null
+	scripts/gcovr.sh --root . --filter 'src/core/' \
+	  --merge-mode-functions merge-use-line-max --fail-under-line $(COVERAGE_MIN) \
+	  --txt $(COVERAGE_DIR)/coverage.txt --txt-metric line --print-summary \
+	  build/host/coverage $(COVERAGE_DIR)/sim
+	scripts/gcovr.sh --root . --filter 'src/models/' --filter 'src/ports/sx1262/' --filter 'sim/' \
+	  --merge-mode-functions merge-use-line-max --fail-under-line $(COVERAGE_MIN) \
+	  --txt $(COVERAGE_DIR)/coverage_models_ports_sim.txt --txt-metric line --print-summary \
+	  build/host/coverage $(COVERAGE_DIR)/sim
+	@echo "coverage: uncovered lines are listed in $(COVERAGE_DIR)/coverage.txt (src/core) and"
+	@echo "          $(COVERAGE_DIR)/coverage_models_ports_sim.txt (src/models, the SX1262 port, sim/)"
+
+# === Fuzzing (copied from home_io_control's FUZZ_RUN rule) =====================
+# Time-boxed (FUZZ_TIME seconds), not part of `make check`; weekly in CI.
+FUZZ_TIME ?= 60
+FUZZ_CXX ?= clang++
+FUZZ_CXXFLAGS := -std=c++17 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -g -O1 $(INCLUDES)
+
+# $(1) = binary name, $(2) = seed dir name, $(3) = sources, $(4) = seed format (see scripts/fuzz_seeds.py)
+define FUZZ_RUN
+	@mkdir -p build/fuzz/$(2) build/fuzz/corpus_$(1)
+	@$(PY) scripts/fuzz_seeds.py build/fuzz/$(2) $(4)
+	$(FUZZ_CXX) $(FUZZ_CXXFLAGS) $(3) -o build/fuzz/$(1)
+	./build/fuzz/$(1) -max_total_time=$(FUZZ_TIME) -print_final_stats=1 build/fuzz/corpus_$(1) build/fuzz/$(2)
+endef
+
+fuzz-codec: tools
+	$(call FUZZ_RUN,fuzz_codec,seeds_codec,$(CORE_SRCS) tests/fuzz/fuzz_codec.cpp,codec)
+
+# The whole core on the simulator, both links, air traffic and time (tests/fuzz/fuzz_dispatcher.cpp).
+fuzz-dispatcher: tools
+	$(call FUZZ_RUN,fuzz_dispatcher,seeds_dispatcher,$(CORE_SRCS) $(MODEL_SRCS) $(SIM_SRCS) tests/fuzz/fuzz_dispatcher.cpp,dispatcher)
+
+
+# === Firmware (PlatformIO through scripts/pio.sh, pinned) =====================
+BOARDS := itsybitsy_nrf52840 xiao_nrf52840 xiao_nrf52840_sx1262 feather_nrf52840
+BOARD ?= itsybitsy_nrf52840
+UF2_FILE = .pio/build/$(BOARD)/firmware.uf2
+UF2_DRIVE ?=
+# KITE_DEV=1 builds a development firmware: every log level (KITE_LOG_LEVEL 4, so check C16 can see
+# `log` events) and the development-only vendor params. Release builds send errors and warnings only.
+KITE_DEV ?=
+# KITE_LOG_LEVEL=2 with KITE_DEV=1 builds the development firmware at the release log level: the critical
+# section measurement (ADR 0005) then times the code that ships, without the info and debug lines'
+# formatting, which a level 4 build runs inside the sections.
+KITE_LOG_LEVEL ?= 4
+# KITE_UART_BAUD=921600 runs the UART below the spec's 1 Mbaud, in a release or a development build: for
+# a host or a bench adapter that cannot send a clean 1 Mbaud (ADR 0008). The host must run the same rate.
+KITE_UART_BAUD ?=
+# KITE_RSSI_SETTLE_US=N sets the SX1262 clear-channel check's settle time (a bench sweep rebuilds with each
+# value; the model's constant is the measured one).
+KITE_RSSI_SETTLE_US ?=
+FIRMWARE_FLAGS := $(if $(KITE_DEV),-DKITE_LOG_LEVEL=$(KITE_LOG_LEVEL) -DKITE_DEV=1) $(if $(KITE_UART_BAUD),-DKITE_UART_BAUD=$(KITE_UART_BAUD)) $(if $(KITE_RSSI_SETTLE_US),-DKITE_RSSI_SETTLE_US=$(KITE_RSSI_SETTLE_US))
+FIRMWARE_ENV := $(if $(strip $(FIRMWARE_FLAGS)),PLATFORMIO_BUILD_FLAGS="$(strip $(FIRMWARE_FLAGS))")
+
+build:
+	$(FIRMWARE_ENV) scripts/pio.sh run -e $(BOARD)
+
+build-all:
+	$(FIRMWARE_ENV) scripts/pio.sh run $(addprefix -e ,$(BOARDS))
+
+upload:
+	$(FIRMWARE_ENV) scripts/upload.sh $(BOARD)
+
+# The .uf2 for the board's bootloader: double-tap reset, then drag it onto the drive that appears.
+# Needs no serial port, so it is the way to flash from WSL2. UF2_DRIVE (a mounted bootloader drive,
+# e.g. /mnt/e after `sudo mount -t drvfs E: /mnt/e`) copies it there too.
+uf2: build
+	@echo "$(UF2_FILE)"
+	@if [ -n "$(UF2_DRIVE)" ]; then cp "$(UF2_FILE)" "$(UF2_DRIVE)/" && echo "copied to $(UF2_DRIVE)"; fi
+
+logs:
+	scripts/pio.sh device monitor -e $(BOARD)
+
+
+# === Composite targets ========================================================
+# .github/workflows/ci.yml runs `make check`, so every target below runs in CI too.
+lint: format-check yamllint clang-tidy include-graph script-test bridle-check docs-link-check docs-prose-check doxygen-check
+test: unit-test unit-test-asan
+check: lint test build-all conformance-sim session-replay
+
+# The name Home IO Control also accepts.
+test-unit: unit-test
+
+.PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan clean-host fuzz-codec fuzz-dispatcher build build-all upload uf2 logs lint \
+	test check test-unit

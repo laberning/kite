@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # `make check` is lint, the host tests (plain and ASan/UBSan) and the firmware build for every
+  # board. The runner is pinned so its g++ stays the one -Werror was tested with.
+  check:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libgtest-dev clang-format clang-tidy yamllint python3-venv
+      # While laberning/bridle is private its release needs a token: download the wheel with the
+      # secret BRIDLE_READ_TOKEN and hand it to make as BRIDLE_WHEEL (hash-checked against BRIDLE_VERSION).
+      # Drop this step when Bridle is public; make then installs the pinned URL itself.
+      - name: Bridle wheel
+        env:
+          GH_TOKEN: ${{ secrets.BRIDLE_READ_TOKEN }}
+        run: |
+          tag="$(sed -n 's/^tag=//p' BRIDLE_VERSION)"
+          gh release download "$tag" --repo laberning/bridle --pattern 'bridle_protocol-*.whl' --dir build/bridle-dl
+          echo "BRIDLE_WHEEL=$(ls "$PWD"/build/bridle-dl/bridle_protocol-*.whl)" >> "$GITHUB_ENV"
+      - run: make check

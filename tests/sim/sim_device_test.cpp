@@ -1,0 +1,287 @@
+/// @file sim_device_test.cpp
+/// @brief `sim/sim_device.h`: the core on the simulated world: the boot `ready` on both links and its
+/// two radios, a
+/// soft reset and a bootloader request carried out, what survives a reset and what does not, and
+/// the clock stopping on output.
+/// @ingroup kite_tests
+
+#include "sim/sim_device.h"
+
+#include "core/codec/messages.h"
+#include "core/dispatcher.h"
+#include "models/sx1262_gfsk.h"
+#include "support/vectors.h"
+#include "support/wire.h"
+
+#include <gtest/gtest.h>
+
+namespace {
+
+using namespace kite::sim;
+using namespace kite::test;
+using ::bridle::MsgType;
+
+/// Every message the device wrote on @p link since the last call.
+std::vector<Wire> written(SimDevice &device, size_t link) {
+  std::vector<uint8_t> stream;
+  for (const auto &chunk : device.link(link).take_output())
+    stream.insert(stream.end(), chunk.bytes.begin(), chunk.bytes.end());
+  return read_messages(stream);
+}
+
+/// Puts a command on @p link and lets the core take it in.
+void command(SimDevice &device, size_t link, MsgType type, uint8_t seq, const std::vector<uint8_t> &body = {}) {
+  device.link(link).inject(frame(static_cast<uint8_t>(type), seq, body));
+  device.poll();
+}
+
+TEST(SimDevice, BootsWithAReadyOnBothLinksWithEventCounterZero) {
+  SimDevice device;
+  for (size_t link = 0; link < SimDevice::LINKS; link++) {
+    const auto messages = written(device, link);
+    ASSERT_EQ(messages.size(), 1U) << link;
+    EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::READY));
+    EXPECT_EQ(messages[0].seq, 0);
+  }
+}
+
+TEST(SimDevice, AnsweringACommandNeedsNoMoreThanAPoll) {
+  SimDevice device;
+  written(device, 0);
+  command(device, 0, MsgType::HELLO, 5);
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].body[0], 5);  // cmd_seq
+}
+
+TEST(SimDevice, ASoftResetRestartsTheCoreAndItsEventCounter) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);
+  written(device, 0);
+  command(device, 0, MsgType::SOFT_RESET, 2);
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 2U);
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::ACK));  // the soft_reset is answered first
+  EXPECT_EQ(messages[0].body[0], 2);
+  EXPECT_EQ(messages[1].msg_type, static_cast<uint8_t>(MsgType::READY));
+  EXPECT_EQ(messages[1].seq, 0);
+  EXPECT_EQ(messages[1].body[0], 0);  // the unsolicited boot ready
+  // reset_cause `soft`: the last info TLV is `reset_cause · 1 · 3`.
+  const auto &body = messages[1].body;
+  EXPECT_EQ(std::vector<uint8_t>(body.end() - 3, body.end()),
+            (std::vector<uint8_t>{static_cast<uint8_t>(::bridle::InfoId::RESET_CAUSE), 0x01, 0x03}));
+}
+
+TEST(SimDevice, ASoftResetWaitsForTheTransmitterToSendTheAck) {
+  SimDevice device;
+  written(device, 0);
+  device.link(0).set_tx_time_us(50'000);  // the DMA transfer of the ack takes 50 ms to leave
+  const uint32_t boots = device.boots();
+  command(device, 0, MsgType::SOFT_RESET, 2);
+  EXPECT_EQ(device.boots(), boots) << "the ack is still in the transmitter";
+  device.clock().advance(49'000);
+  device.poll();
+  EXPECT_EQ(device.boots(), boots);
+  device.clock().advance(2'000);
+  device.poll();
+  EXPECT_EQ(device.boots(), boots + 1);
+}
+
+TEST(SimDevice, ASoftResetHappensAfterTheDrainBoundEvenIfTheTransmitterNeverFinishes) {
+  SimDevice device;
+  written(device, 0);
+  device.link(0).set_tx_time_us(10'000'000);
+  const uint32_t boots = device.boots();
+  command(device, 0, MsgType::SOFT_RESET, 2);
+  device.clock().advance(static_cast<uint64_t>(kite::core::REBOOT_DRAIN_MAX_MS - 1) * 1000);
+  device.poll();
+  EXPECT_EQ(device.boots(), boots);
+  device.clock().advance(2'000);
+  device.poll();
+  EXPECT_EQ(device.boots(), boots + 1);
+}
+
+TEST(SimDevice, AResetReleasesTheHostLinkBinding) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);  // link 0 is the host link
+  command(device, 1, MsgType::HELLO, 1);  // and link 1 is told so
+  written(device, 0);
+  const auto refused = written(device, 1);
+  ASSERT_GE(refused.size(), 1U);
+  EXPECT_EQ(refused.back().msg_type, static_cast<uint8_t>(MsgType::ERROR));
+  command(device, 0, MsgType::SOFT_RESET, 2);
+  written(device, 0);
+  written(device, 1);
+  command(device, 1, MsgType::HELLO, 3);  // now link 1 speaks first
+  const auto answered = written(device, 1);
+  ASSERT_EQ(answered.size(), 1U);
+  EXPECT_EQ(answered[0].msg_type, static_cast<uint8_t>(MsgType::READY));
+}
+
+TEST(SimDevice, ThePinResetBootsWithCausePin) {
+  SimDevice device;
+  written(device, 0);
+  device.reset_pin();
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  const auto &body = messages[0].body;
+  EXPECT_EQ(std::vector<uint8_t>(body.end() - 3, body.end()),
+            (std::vector<uint8_t>{static_cast<uint8_t>(::bridle::InfoId::RESET_CAUSE), 0x01, 0x01}));
+}
+
+TEST(SimDevice, TheBootloaderSpeaksNoBridleUntilTheNextReset) {
+  SimDevice device;
+  written(device, 0);
+  // enter_bootloader with its magic (spec §3.1): ad 10 07 b0.
+  command(device, 0, MsgType::ENTER_BOOTLOADER, 1, {0xAD, 0x10, 0x07, 0xB0});
+  EXPECT_TRUE(device.in_bootloader());
+  EXPECT_EQ(device.core(), nullptr);
+  const auto before = written(device, 0);  // the ack of enter_bootloader left before the reboot
+  ASSERT_EQ(before.size(), 1U);
+  EXPECT_EQ(before[0].msg_type, static_cast<uint8_t>(MsgType::ACK));
+  command(device, 0, MsgType::HELLO, 2);
+  EXPECT_TRUE(written(device, 0).empty());
+  device.reset_pin();
+  EXPECT_FALSE(device.in_bootloader());
+  EXPECT_EQ(written(device, 0).size(), 1U);
+}
+
+TEST(SimDevice, FramesOnTheAirWhileTheDeviceSitsInItsBootloaderReachNoCore) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);
+  command(device, 0, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
+  command(device, 0, MsgType::RX_ON, 3, {0, 0x40, 0x90, 0x8A, 0x90, 0});
+  const uint64_t start = device.clock().now_us() + 500;
+  device.air().add_frame(SimAir::peer_frame(2425000000U, start, {1, 2, 3}));
+  command(device, 0, MsgType::ENTER_BOOTLOADER, 5, {0xAD, 0x10, 0x07, 0xB0});  // the frame is still to come
+  ASSERT_TRUE(device.in_bootloader());
+  device.clock().advance_to(start + 10000);  // its sync and end reach a radio that has no core to tell
+  EXPECT_TRUE(device.in_bootloader());
+}
+
+TEST(SimDevice, TheClockAndTheAirSurviveAResetButTheRadioDoesNotListenAfterIt) {
+  SimDevice device;
+  device.clock().advance_to(5000);
+  device.air().add_frame(SimAir::peer_frame(2425000000U, 6000, {1, 2, 3}));
+  device.reset_pin();
+  EXPECT_EQ(device.clock().now_us(), 5000U);  // simulated time goes on
+  written(device, 0);
+  device.clock().advance_to(10000);
+  EXPECT_TRUE(written(device, 0).empty());  // nothing listens: rx_on is a command the host has not sent
+}
+
+TEST(SimDevice, AnEventAfterEveryClockEventRunsTheMainLoop) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);
+  written(device, 0);
+  // configure and listen on channel 15, then a frame: the rx is written when the frame ends.
+  command(device, 0, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
+  command(device, 0, MsgType::RX_ON, 3, {0, 0x40, 0x90, 0x8A, 0x90, 0});
+  written(device, 0);
+  const uint64_t start = device.clock().now_us() + 1000;
+  device.air().add_frame(SimAir::peer_frame(2425000000U, start, {1, 2, 3}));
+  device.clock().advance_to(start + 10000);
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::RX));
+}
+
+TEST(SimDevice, StopOnOutputEndsTheAdvanceAtTheFirstWrite) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);
+  written(device, 0);
+  written(device, 1);  // the boot ready waiting on the other link counts as output too
+  command(device, 0, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
+  command(device, 0, MsgType::RX_ON, 3, {0, 0x40, 0x90, 0x8A, 0x90, 0});
+  written(device, 0);
+  const uint64_t start = device.clock().now_us() + 1000;
+  device.air().add_frame(SimAir::peer_frame(2425000000U, start, {1, 2, 3}));
+  device.stop_on_output(true);
+  device.clock().advance_to(start + 100000);
+  EXPECT_EQ(device.clock().now_us(), start + 160 + (1 + 5) * 32);  // the frame's last bit
+  EXPECT_EQ(written(device, 0).size(), 1U);
+}
+
+// === The dual-band board ===
+
+/// The `radio` descriptors of a `ready` body, by radio index.
+std::vector<kite::codec::RadioDescriptor> radios_of(const kite::codec::Ready &ready) {
+  std::vector<kite::codec::RadioDescriptor> out;
+  size_t offset = 0;
+  kite::codec::Tlv tlv;
+  while (ready.info.next(offset, tlv)) {
+    kite::codec::RadioDescriptor radio;
+    if (tlv.id == static_cast<uint8_t>(::bridle::InfoId::RADIO) && kite::codec::decode(tlv.value, tlv.len, radio))
+      out.push_back(radio);
+  }
+  return out;
+}
+
+TEST(SimDevice, TheBootReadyListsTheTwoRadiosOfTheSpecsDualBandVector) {
+  SimDevice device;
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  kite::codec::Ready ready;
+  ASSERT_TRUE(decode_body(messages[0], ready));
+  const auto &vector = kite::test::vector_named("ready_dual_band");
+  std::vector<uint8_t> vector_body(vector.decoded + 2, vector.decoded + vector.decoded_len - 2);
+  kite::codec::Ready expected;
+  ASSERT_TRUE(kite::codec::decode(vector_body.data(), vector_body.size(), expected));
+  EXPECT_EQ(ready.chip_id, expected.chip_id);  // the MCU's chip id
+  EXPECT_EQ(ready.caps & ::bridle::device_caps::CONCURRENT_RADIOS, 0U);
+  const auto radios = radios_of(ready);
+  const auto expected_radios = radios_of(expected);
+  ASSERT_EQ(radios.size(), expected_radios.size());
+  for (size_t i = 0; i < radios.size(); i++) {
+    EXPECT_EQ(radios[i].radio, i);
+    EXPECT_EQ(radios[i].profiles, expected_radios[i].profiles) << "radio " << i;
+  }
+  // The vector's gfsk_raw radio is the SX1262 model's, value for value.
+  EXPECT_EQ(radios[1].band_min_hz, expected_radios[1].band_min_hz);
+  EXPECT_EQ(radios[1].band_max_hz, expected_radios[1].band_max_hz);
+  EXPECT_EQ(radios[1].tx_power_min_dbm, expected_radios[1].tx_power_min_dbm);
+  EXPECT_EQ(radios[1].tx_power_max_dbm, expected_radios[1].tx_power_max_dbm);
+  EXPECT_EQ(radios[1].max_payload, expected_radios[1].max_payload);
+  EXPECT_EQ(radios[1].caps, expected_radios[1].caps);
+}
+
+TEST(SimDevice, TheGfskRawRadioAdvertisesTheSx1262ModelAndTheOtherTheNrf52840) {
+  SimDevice device;
+  const auto messages = written(device, 0);
+  kite::codec::Ready ready;
+  ASSERT_TRUE(decode_body(messages[0], ready));
+  const auto radios = radios_of(ready);
+  ASSERT_EQ(radios.size(), 2U);
+  EXPECT_EQ(radios[0].profiles, ::bridle::phy_profiles::IEEE802154_OQPSK_250K);
+  EXPECT_EQ(radios[1].profiles, ::bridle::phy_profiles::GFSK_RAW);
+  const kite::hal::RadioInfo gfsk = kite::models::sx1262::radio_info();
+  EXPECT_EQ(radios[1].caps, gfsk.caps);
+  EXPECT_EQ(radios[1].band_min_hz, gfsk.band_min_hz);
+  EXPECT_EQ(radios[1].max_payload, gfsk.max_payload);
+}
+
+TEST(SimDevice, TheIo868SetupIsAnsweredWithTheSpecsAckByteForByte) {
+  SimDevice device;
+  written(device, 0);
+  command(device, 0, MsgType::SET_PARAMS, 4, kite::test::vector_body("set_params_io868"));
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::PARAMS_ACK));
+  EXPECT_EQ(messages[0].body, kite::test::vector_body("params_ack_io868"));
+}
+
+TEST(SimDevice, AResetLeavesBothRadiosUnconfigured) {
+  SimDevice device;
+  written(device, 0);
+  command(device, 0, MsgType::SET_PARAMS, 1, {1, 0x04, 1, 1});  // radio 1 to gfsk_raw
+  written(device, 0);
+  command(device, 0, MsgType::SOFT_RESET, 2);
+  written(device, 0);
+  command(device, 0, MsgType::RX_ON, 3, {1, 0xF0, 0x1F, 0xCB, 0x33, 0});  // 868.95 MHz
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::ERROR));
+  EXPECT_EQ(messages[0].body[1], static_cast<uint8_t>(::bridle::ErrorCode::NOT_CONFIGURED));
+}
+
+}  // namespace

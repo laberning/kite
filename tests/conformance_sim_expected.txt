@@ -1,0 +1,54 @@
+# What `make conformance-sim` must print, one line per check and scenario of the spec's
+# conformance runner (the Bridle specification, §11): NAME, STATUS and, for a SKIP, the first words of its
+# reason. The run fails on any difference, so a check that quietly turns into a SKIP breaks the
+# build. The simulator is a dual-band board (an 802.15.4 radio 0 and a gfsk_raw radio 1), so every
+# scenario, F1 and F2 to F9 pass, and nothing is skipped.
+C1 PASS
+C8 PASS
+C9 PASS
+C10 PASS
+C11 PASS
+C12 PASS
+C14 PASS
+C16 PASS
+C17 PASS
+C2 PASS
+C3 PASS
+C4 PASS
+C5 PASS
+C6 PASS
+C7 PASS
+C13 PASS
+C15 PASS
+C18 PASS
+F1 PASS
+F2 PASS
+F3 PASS
+F4 PASS
+F5 PASS
+F6 PASS
+F7 PASS
+F8 PASS
+F9 PASS
+scenario boot_handshake PASS
+scenario ordering_around_tx PASS
+scenario retune_deferred_during_frame PASS
+scenario retune_forced_during_frame PASS
+scenario idle_drops_a_frame_in_progress PASS
+scenario scan_catches_short_train_then_resumes PASS
+scenario short_strobe_slot_times PASS
+scenario tx_while_transmitting_is_busy PASS
+scenario tx_cca_busy_then_clear PASS
+scenario liveness_stats_reply PASS
+scenario gfsk_preamble_without_sync_times_out PASS
+scenario gfsk_retune_waits_for_frame PASS
+scenario gfsk_tx_long_preamble PASS
+scenario gfsk_scan_catches_long_preamble PASS
+scenario gfsk_cca_busy_and_clear PASS
+scenario single_radio_activity PASS
+scenario newer_rx_on_replaces_a_pending_retune PASS
+scenario rx_on_to_the_current_frequency_cancels_a_pending_retune PASS
+scenario rx_scan_refused_keeps_receive_state PASS
+scenario commands_during_a_transmission_are_acked_at_once_and_applied_after_it PASS
+scenario rx_on_listens_within_the_start_bound PASS
+scenario gfsk_rx_on_listens_within_the_start_bound PASS

@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+Each file records one decision: the problem, the options weighed, what was chosen and what it costs.
+
+| # | Decision | In short |
+|---|---|---|
+| [0001](0001-platformio-with-the-adafruit-nrf52-core.md) | PlatformIO with the Adafruit nRF52 core | The build system ESPHome users know, the boards' own bootloader, and nrfx for everything timing-critical |
+| [0002](0002-kite-takes-the-bridle-release-artefacts.md) | Kite takes the Bridle release artefacts | The generated headers committed and hash-checked, the Python tools pinned as the release's wheel, one reviewable commit per update |
+| [0003](0003-the-core-runs-on-hal-interfaces.md) | The core runs on HAL interfaces; a simulator and the ports implement them; chip facts live in models | One core under test on the host, the same radio described once for the port and the simulator |
+| [0004](0004-kite-answers-bridle-on-uart-and-usb-cdc.md) | Kite answers Bridle on both the UART and USB CDC-ACM | One build for the deployment and the bench; the first valid command picks the host link, the other answers `link_in_use` |
+| [0005](0005-commands-run-in-short-critical-sections.md) | Commands run in short critical sections; radio events are queued from ISRs in the order they happen | One rule for the shared core state, the same on the chip and in the simulator, with a 100 µs budget |
+| [0006](0006-no-hardware-watchdog.md) | Kite runs no hardware watchdog | The watchdog outlives the reset into the bootloader and breaks serial DFU and `enter_bootloader`; recovery is the host's |
+| [0008](0008-the-uart-baud-rate-is-a-build-option.md) | The UART baud rate is a build option | 1 Mbaud by default; any build may name 115200 to 921600 at build time, and the host's UART setting must match |
+| [0009](0009-the-sx1262-runs-from-the-main-loop-behind-a-bus-interface.md) | The SX1262 runs from the main loop behind a bus interface | The chip's sequences are host-tested over a scripted bus, no SPI in a critical section, and DIO1 edges are timestamped by hardware |

@@ -1,0 +1,517 @@
+/// @file whitebox_test.cpp
+/// @brief What the conformance checks cannot observe, on the running simulator: timers due in the same
+/// µs, the drift of a 512-slot strobe at nanosecond resolution against the air, the airtime of the
+/// longest `gfsk_raw` preamble, a `gfsk_raw` scan at every phase, and the accounting of what the event
+/// queue dropped against what it delivered.
+/// @ingroup kite_tests
+
+#include "sim/sim_device.h"
+
+#include "core/profile_802154.h"
+#include "core/profile_gfsk.h"
+#include "support/wire.h"
+
+#include "support/io868.h"
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+
+namespace {
+
+using namespace kite::sim;
+using namespace kite::test;
+namespace codec = kite::codec;
+using ::bridle::ErrorCode;
+using ::bridle::MsgType;
+
+constexpr uint32_t CH15 = 2425000000U;
+constexpr uint32_t CH20 = 2450000000U;
+constexpr uint32_t CH25 = 2475000000U;
+
+/// The four bytes of @p value, low byte first, as a list of frequencies carries them.
+std::vector<uint8_t> le32(uint32_t value) {
+  return {static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value >> 16),
+          static_cast<uint8_t>(value >> 24)};
+}
+
+/// A device with the 802.15.4 radio configured as Home IO Control does, link 0 the host link, and
+/// helpers to speak to it and read what it wrote.
+class WhiteBox : public ::testing::Test {
+ public:
+  SimDevice device;
+  uint8_t next_seq{1};
+  std::vector<Wire> received;  ///< Every message read from link 0, oldest first.
+
+  void SetUp() override {
+    send(MsgType::HELLO);
+    send_raw(MsgType::SET_PARAMS, {0, 0x04, 1, 0, 0x01, 1, 0x56});  // phy_profile 802.15.4, sfd 0x56
+    settle(10);
+  }
+
+  uint8_t send_raw(MsgType type, const std::vector<uint8_t> &body) {
+    const uint8_t seq = next_seq++;
+    device.link(0).inject(frame(static_cast<uint8_t>(type), seq, body));
+    device.poll();
+    return seq;
+  }
+  uint8_t send(MsgType type) { return send_raw(type, {}); }
+  template<class Fields> uint8_t send(MsgType type, const Fields &fields) {
+    const uint8_t seq = next_seq++;
+    device.link(0).inject(frame_of(type, seq, fields));
+    device.poll();
+    return seq;
+  }
+  /// Lets @p us pass and reads link 0.
+  void settle(uint64_t us) {
+    device.clock().advance(us);
+    take();
+  }
+  void take() {
+    std::vector<uint8_t> stream;
+    for (const auto &chunk : device.link(0).take_output())
+      stream.insert(stream.end(), chunk.bytes.begin(), chunk.bytes.end());
+    for (auto &w : read_messages(stream))
+      received.push_back(std::move(w));
+  }
+  /// Received messages of @p type since the start.
+  std::vector<Wire> of(MsgType type) const {
+    std::vector<Wire> out;
+    for (const Wire &w : received) {
+      if (w.msg_type == static_cast<uint8_t>(type))
+        out.push_back(w);
+    }
+    return out;
+  }
+  /// Receives on @p freq (an `rx_on`, which carries the frequency).
+  void rx_on(uint32_t freq) { send(MsgType::RX_ON, codec::RxOn{0, freq, 0}); }
+  void enable(uint8_t mask) {
+    send_raw(MsgType::SET_PARAMS, {0xFF, static_cast<uint8_t>(::bridle::ParamId::EVENT_MASK), 1, mask});
+    settle(1);
+  }
+  /// Energy on @p freq from now on for @p us: maximum-length frames back to back, as a busy neighbour sends.
+  void carrier(uint32_t freq, uint64_t us) {
+    const uint64_t end = device.clock().now_us() + us;
+    for (uint64_t at = device.clock().now_us(); at < end;) {
+      const SimAir::Frame f = SimAir::peer_frame(freq, at, std::vector<uint8_t>(125, 0xA5));
+      device.air().add_frame(f);
+      at = f.end_us;
+    }
+  }
+};
+
+// === Timers due in the same µs ===
+
+TEST_F(WhiteBox, AScanHopAndAnRxAbortTimeoutDueInTheSameMicrosecondLeaveTheRadioHeld) {
+  enable(::bridle::event_mask::RX_ABORT);
+  codec::RxScan scan;
+  scan.dwell_us = 1000;
+  scan.hold_us = 2500;
+  scan.num_freqs = 2;
+  std::vector<uint8_t> list = le32(CH15);
+  const auto second = le32(CH20);
+  list.insert(list.end(), second.begin(), second.end());
+  scan.freqs = list.data();
+  const uint64_t t0 = device.clock().now_us();
+  send(MsgType::RX_SCAN, scan);
+  // A frame whose PHR promises 2 bytes but never ends: its SFD ends at t0 + 704, and the end timeout,
+  // (1 + 2) * 32 + 200 = 296 µs later, falls exactly on the first hop at t0 + 1000.
+  SimAir::Frame stub = SimAir::peer_frame(CH15, t0 + 544, {});
+  stub.psdu = {0xFF};      // one byte went out...
+  stub.announced_len = 2;  // ...of the two the PHR promised: the chip never sees the end
+  stub.end_us = t0 + 704 + 64;
+  device.air().add_frame(stub);
+  settle(999);
+  EXPECT_EQ(device.core()->state(0), kite::core::RadioState::RECEIVING);
+  settle(1);  // both timers are due now
+  // The abort happened (it is reported), and the hold it starts keeps the radio on channel 15.
+  const auto aborts = of(MsgType::RX_ABORT);
+  ASSERT_EQ(aborts.size(), 1U);
+  codec::FrameEvent abort;
+  ASSERT_TRUE(decode_body(aborts[0], abort));
+  EXPECT_EQ(abort.freq_hz, CH15);
+  EXPECT_EQ(abort.code, static_cast<uint8_t>(::bridle::RxAbortReason::NO_END_AFTER_SYNC));
+  EXPECT_EQ(device.core()->state(0), kite::core::RadioState::SCAN);
+  // No hop until the hold has run out: 2500 µs after the abort at t0 + 1000.
+  const uint64_t hold_end = t0 + 1000 + 2500;
+  device.clock().advance_to(hold_end - 1);
+  EXPECT_EQ(device.core()->state(0), kite::core::RadioState::SCAN);
+  const auto &radio = *device.core();
+  (void) radio;
+  // A frame on channel 20 arriving after the hop would be caught; on 15 it would not.
+  device.clock().advance_to(hold_end + 1);
+  SimAir::Frame probe = SimAir::peer_frame(CH20, device.clock().now_us() + 100, {1, 2, 3});
+  device.air().add_frame(probe);
+  device.clock().advance(2000);
+  take();
+  EXPECT_EQ(of(MsgType::RX).size(), 1U);  // the radio hopped to channel 20 after the hold
+}
+
+// === The scan against a short wake-up train ===
+
+/// A scan of channels 15, 20 and 25 with a dwell of @p dwell_us, against @p trains short wake-up trains on
+/// channel 20 (8 strobe frames 976.6 µs apart and a main frame 1344 µs after the last, as the spec's vector),
+/// each at another phase of the scan. @return how many trains the scan did not hear a single frame of.
+class WhiteBoxScan : public WhiteBox {
+ public:
+  int trains_not_heard(uint16_t dwell_us, int trains) {
+    codec::RxScan scan;
+    scan.dwell_us = dwell_us;
+    scan.hold_us = 2500;
+    scan.num_freqs = 3;
+    std::vector<uint8_t> list = le32(CH15);
+    for (const uint32_t f : {CH20, CH25}) {
+      const auto bytes = le32(f);
+      list.insert(list.end(), bytes.begin(), bytes.end());
+    }
+    scan.freqs = list.data();
+    send(MsgType::RX_SCAN, scan);
+    int not_heard = 0;
+    for (int train = 0; train < trains; train++) {
+      // 40 ms apart plus 7 µs more each time: every phase of the scan cycle comes up, deterministically.
+      const uint64_t start = device.clock().now_us() + 40000 + static_cast<uint64_t>(train) * 7;
+      for (int k = 0; k < 8; k++) {
+        const uint64_t at = start + static_cast<uint64_t>(std::llround(k * 976.5625));
+        device.air().add_frame(SimAir::peer_frame(CH20, at, {0, 0, static_cast<uint8_t>(7 - k)}));
+      }
+      device.air().add_frame(
+          SimAir::peer_frame(CH20, start + static_cast<uint64_t>(std::llround(7 * 976.5625 + 1344)), {1, 2, 3}));
+      const size_t before = of(MsgType::RX).size();
+      device.clock().advance_to(start + 20000);
+      take();
+      not_heard += of(MsgType::RX).size() == before ? 1 : 0;
+    }
+    return not_heard;
+  }
+};
+
+// The radio needs RX_SYNC_LEAD_US of listening before a frame's SFD ends (a model of the nRF52840's
+// receiver, measured on the chip): with a window of 1000 µs against frames 976.6 µs apart, some phases of
+// the scan fit no frame's sync, and the next windows (3000 µs later, a shift of 72 µs against the frames)
+// are bad too, so some trains are not heard at all. A longer dwell has no such phase.
+TEST_F(WhiteBoxScan, ADwellOf1000MicrosecondsMissesSomeShortTrainsEntirely) {
+  EXPECT_GT(trains_not_heard(1000, 300), 0);
+}
+
+TEST_F(WhiteBoxScan, ADwellOf1500MicrosecondsHearsEveryShortTrain) { EXPECT_EQ(trains_not_heard(1500, 300), 0); }
+
+// === gfsk_raw ===
+
+constexpr uint32_t F868_CH1 = kite::test::io868::CH1;
+constexpr uint32_t F868_CH2 = kite::test::io868::CH2;
+constexpr uint32_t F868_CH3 = kite::test::io868::CH3;
+constexpr uint32_t IO868_BITRATE = kite::test::io868::BITRATE;
+const std::vector<uint8_t> &IO868_SYNC = kite::test::io868::sync_word();
+
+/// A device whose `gfsk_raw` radio 1 is set up as Home IO Control sets up an 868 MHz bridge.
+class WhiteBoxGfsk : public WhiteBox {
+ public:
+  static constexpr uint8_t GFSK = 1;  ///< The gfsk_raw radio.
+
+  /// The `set_params` of vector `set_params_io868` for radio 1 with @p sync_timeout_us, and the event mask.
+  void configure_gfsk(uint32_t sync_timeout_us, uint8_t mask) {
+    std::vector<uint8_t> body{GFSK, 0x04, 1, 1};  // phy_profile gfsk_raw
+    auto param = [&](uint8_t id, std::vector<uint8_t> value) {
+      body.push_back(id);
+      body.push_back(static_cast<uint8_t>(value.size()));
+      body.insert(body.end(), value.begin(), value.end());
+    };
+    param(0x07, le32(IO868_BITRATE));
+    param(0x08, le32(19200));
+    param(0x09, le32(117300));
+    param(0x0A, {4});
+    param(0x0B, IO868_SYNC);
+    param(0x0C, {48});
+    param(0x0D, {8});
+    param(0x0E, le32(sync_timeout_us));
+    send_raw(MsgType::SET_PARAMS, body);
+    enable(mask);
+  }
+  /// An `rx_scan` of radio 1 over the three 868 MHz channels with @p dwell_us and no hold.
+  void scan_868(uint16_t dwell_us) {
+    codec::RxScan scan;
+    scan.radio = GFSK;
+    scan.dwell_us = dwell_us;
+    scan.hold_us = 0;
+    scan.num_freqs = 3;
+    std::vector<uint8_t> list = le32(F868_CH1);
+    for (const uint32_t f : {F868_CH2, F868_CH3}) {
+      const auto bytes = le32(f);
+      list.insert(list.end(), bytes.begin(), bytes.end());
+    }
+    scan.freqs = list.data();
+    send(MsgType::RX_SCAN, scan);
+  }
+  /// A complete io frame from a peer: @p preamble bytes of preamble, the sync word and 48 bytes.
+  void frame_at(uint32_t freq, uint64_t start, uint16_t preamble) {
+    device.air().add_frame(
+        SimAir::gfsk_frame(freq, start, IO868_BITRATE, preamble, IO868_SYNC, std::vector<uint8_t>(48, 0xA5)));
+  }
+};
+
+TEST_F(WhiteBoxGfsk, AScanHopAndASyncTimeoutDueInTheSameMicrosecondLeaveTheRadioScanning) {
+  // A 12-byte preamble (2.5 ms) with no sync word, 500 µs after the scan starts on 868.25 MHz: the detector
+  // fires 208 µs after the frame began, at t0 + 708, and the sync timeout of 1992 µs falls exactly on the
+  // scan's first hop at t0 + 2700.
+  configure_gfsk(1992, ::bridle::event_mask::RX_ABORT | ::bridle::event_mask::FRAME_START);
+  const uint64_t t0 = device.clock().now_us();
+  scan_868(2700);
+  device.air().add_frame(SimAir::gfsk_frame(F868_CH1, t0 + 500, IO868_BITRATE, 12, {}, {}));
+  device.clock().advance_to(t0 + 2699);
+  take();
+  EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::RECEIVING);
+  device.clock().advance_to(t0 + 2700);
+  take();
+  const auto aborts = of(MsgType::RX_ABORT);
+  ASSERT_EQ(aborts.size(), 1U);
+  codec::FrameEvent abort;
+  ASSERT_TRUE(decode_body(aborts[0], abort));
+  EXPECT_EQ(abort.code, static_cast<uint8_t>(::bridle::RxAbortReason::NO_SYNC_AFTER_PREAMBLE));
+  EXPECT_EQ(abort.freq_hz, F868_CH1);
+  EXPECT_EQ(of(MsgType::FRAME_START).size(), 1U);  // one preamble, however the two timers were ordered
+  EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::SCAN);
+  // The scan is not stuck: a long-preamble frame on the second channel is caught (with a timeout that outlasts
+  // its preamble, which the 1992 µs above does not).
+  std::vector<uint8_t> timeout{GFSK, 0x0E, 4};
+  const auto longer = le32(250000);
+  timeout.insert(timeout.end(), longer.begin(), longer.end());
+  send_raw(MsgType::SET_PARAMS, timeout);
+  frame_at(F868_CH2, device.clock().now_us() + 20000, 1024);
+  device.clock().advance(400000);
+  take();
+  ASSERT_EQ(of(MsgType::RX).size(), 1U);
+  codec::Rx rx;
+  ASSERT_TRUE(decode_body(of(MsgType::RX)[0], rx));
+  EXPECT_EQ(rx.freq_hz, F868_CH2);
+  EXPECT_EQ(of(MsgType::RX_ABORT).size(), 1U);
+}
+
+TEST_F(WhiteBoxGfsk, A4096BytePreambleHasItsFullAirtimeWithoutOverflowingThirtyTwoBits) {
+  configure_gfsk(0, 0);
+  codec::Tx tx;
+  tx.radio = GFSK;
+  tx.freq_hz = F868_CH2;
+  tx.preamble_bytes = 4096;
+  const std::vector<uint8_t> payload(16, 0xA0);
+  tx.payload = payload.data();
+  tx.payload_len = static_cast<uint8_t>(payload.size());
+  send(MsgType::TX, tx);
+  device.clock().advance(1500000);
+  take();
+  ASSERT_EQ(of(MsgType::TX_DONE).size(), 1U);
+  codec::TxDone done;
+  ASSERT_TRUE(decode_body(of(MsgType::TX_DONE)[0], done));
+  const uint32_t expected = kite::core::gfsk::airtime_us(4096, 3, 16, IO868_BITRATE);
+  EXPECT_EQ(done.t_main_end_us - done.t_main_start_us, expected);
+  EXPECT_EQ(expected, 857292U);  // 4115 bytes at 38.4 kb/s
+  // The same product in 32 bits (4115 · 8 · 10^6 does not fit) would be a different, much shorter, time.
+  const auto wrapped = static_cast<uint32_t>(4115U * 8U * 1000000U) / IO868_BITRATE;
+  EXPECT_NE(wrapped, expected);
+  ASSERT_EQ(device.air().device_frames().size(), 1U);
+  const SimAir::Frame &on_air = device.air().device_frames()[0];
+  EXPECT_EQ(on_air.end_us - on_air.start_us, expected);
+  EXPECT_EQ(on_air.preamble_bytes, 4096);
+}
+
+TEST_F(WhiteBoxGfsk, AScanOf2700MicrosecondsHearsEveryOneOfAHundredPreamblesAtRandomPhase) {
+  configure_gfsk(250000, 0);
+  scan_868(2700);
+  uint32_t lcg = 0x5EED;
+  const uint32_t freqs[3] = {F868_CH1, F868_CH2, F868_CH3};
+  size_t heard = 0;
+  for (int trial = 0; trial < 100; trial++) {
+    lcg = lcg * 1103515245U + 12345U;
+    const uint64_t phase = (lcg >> 8) % (3 * 2700);  // any point of the 8.1 ms scan cycle
+    const uint64_t start = device.clock().now_us() + 1000 + phase;
+    frame_at(freqs[trial % 3], start, 1024);
+    device.clock().advance_to(start + 240000);  // the frame ends 224 ms after it starts, and the rx follows at once
+    take();
+    heard = of(MsgType::RX).size();
+    ASSERT_EQ(heard, static_cast<size_t>(trial + 1)) << "trial " << trial << " at phase " << phase;
+  }
+  EXPECT_EQ(heard, 100U);
+}
+
+// === The strobe against the air ===
+
+/// A `tx` of @p payload behind @p strobe on channel 20.
+static codec::Tx strobe_tx(const codec::Strobe &strobe, const uint8_t *payload, uint8_t payload_len) {
+  codec::Tx tx;
+  tx.freq_hz = CH20;
+  tx.flags = ::bridle::tx_flags::HAS_STROBE;
+  tx.strobe = strobe;
+  tx.payload = payload;
+  tx.payload_len = payload_len;
+  return tx;
+}
+
+TEST_F(WhiteBox, TheLongIoWakeTrainGoesOutAsTheVectorSaysOnTheAir) {
+  const uint8_t frame_bytes[3] = {0, 0, 0};
+  const uint8_t payload[14] = {0x01, 0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x03};
+  const codec::Strobe train = kite::test::io_long_strobe();
+  codec::Tx tx =
+      strobe_tx(kite::test::io_strobe(train.count, frame_bytes, sizeof(frame_bytes)), payload, sizeof(payload));
+  send(MsgType::TX, tx);
+  settle(700000);
+  const auto &frames = device.air().device_frames();
+  ASSERT_EQ(frames.size(), static_cast<size_t>(train.count) + 1U);
+  for (size_t k = 1; k < train.count; k++)
+    ASSERT_EQ(frames[k].start_us - frames[k - 1].start_us, train.period_ns / 1000U) << "slot " << k;
+  EXPECT_EQ(frames[train.count].start_us - frames[train.count - 1].start_us, train.main_gap_ns / 1000U);
+  const auto done = of(MsgType::TX_DONE);
+  ASSERT_EQ(done.size(), 1U);
+  codec::TxDone d;
+  ASSERT_TRUE(decode_body(done[0], d));
+  EXPECT_EQ(d.strobe_sent, train.count);
+  EXPECT_EQ(d.strobe_late, 0U);
+}
+
+TEST_F(WhiteBox, EverySlotOfALongStrobeWithAFractionalPeriodIsWithinHalfAMicrosecondOfItsNanosecondTime) {
+  const uint8_t frame_bytes[3] = {0, 0, 0};
+  const uint8_t payload[14] = {0x01, 0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x03};
+  const codec::Tx tx =
+      strobe_tx(kite::test::fractional_period_strobe(512, frame_bytes, sizeof(frame_bytes)), payload, sizeof(payload));
+  const uint64_t t0 = device.clock().now_us();
+  send(MsgType::TX, tx);
+  settle(700000);
+  const auto &frames = device.air().device_frames();
+  ASSERT_EQ(frames.size(), 513U);
+  const double main_start = static_cast<double>(frames[512].start_us);
+  for (size_t k = 0; k < 512; k++) {
+    // T_main - main_gap - (511 - k) * period, all in exact nanoseconds, as a real number of µs.
+    const double nominal = main_start - tx.strobe.main_gap_ns / 1000.0 - (511 - k) * tx.strobe.period_ns / 1000.0;
+    ASSERT_LE(std::fabs(static_cast<double>(frames[k].start_us) - nominal), 0.5) << "slot " << k;
+  }
+  EXPECT_GE(frames[0].start_us, t0);
+  EXPECT_LE(frames[0].start_us - t0, 1000U);  // the start-latency bound
+  const auto done = of(MsgType::TX_DONE);
+  ASSERT_EQ(done.size(), 1U);
+  codec::TxDone d;
+  ASSERT_TRUE(decode_body(done[0], d));
+  EXPECT_EQ((d.strobe_sent), 512U);
+  EXPECT_EQ(d.strobe_late, 0U);
+}
+
+// === A transmission is not cut short ===
+
+TEST_F(WhiteBox, AParamThatArrivesDuringATransmissionIsBusyAndTheTxStillGetsItsTxDone) {
+  codec::Tx tx;
+  tx.freq_hz = CH20;
+  tx.flags = ::bridle::tx_flags::HAS_STROBE;
+  const uint8_t frame_bytes[3] = {0, 0, 0};
+  tx.strobe = kite::test::io_strobe(64, frame_bytes, sizeof(frame_bytes));
+  const uint8_t payload[3] = {1, 2, 3};
+  tx.payload = payload;
+  tx.payload_len = sizeof(payload);
+  const uint8_t tx_seq = send(MsgType::TX, tx);
+  settle(20000);  // well inside the strobe
+  const uint8_t params_seq =
+      send_raw(MsgType::SET_PARAMS, {0, static_cast<uint8_t>(::bridle::ParamId::PHY_PROFILE), 1, 0});
+  settle(200000);
+  std::vector<uint8_t> refused;
+  for (const Wire &w : of(MsgType::ERROR)) {
+    codec::Error e;
+    ASSERT_TRUE(decode_body(w, e));
+    if (e.cmd_seq == params_seq)
+      refused.push_back(e.code);
+  }
+  EXPECT_EQ(refused, std::vector<uint8_t>{static_cast<uint8_t>(ErrorCode::BUSY)});
+  settle(200000);
+  const auto done = of(MsgType::TX_DONE);
+  ASSERT_EQ(done.size(), 1U);
+  codec::TxDone d;
+  ASSERT_TRUE(decode_body(done[0], d));
+  EXPECT_EQ(d.cmd_seq, tx_seq);
+  EXPECT_EQ(d.strobe_sent, 64U);
+}
+
+// === What the queue dropped and what it counted ===
+
+TEST_F(WhiteBox, EveryFrameOfAFloodIsDeliveredOrCountedAsDroppedAndTheStatsAgree) {
+  rx_on(CH20);
+  settle(1);
+  device.link(0).set_capacity(0);
+  device.link(0).set_hold(true);
+  const uint8_t stats_seq = send(MsgType::GET_STATS, codec::GetStats{0});
+  constexpr int FRAMES = 100;
+  const uint64_t base = device.clock().now_us() + 1000;
+  for (int i = 0; i < FRAMES; i++)
+    device.air().add_frame(
+        SimAir::peer_frame(CH20, base + static_cast<uint64_t>(i) * 1000, {1, 2, static_cast<uint8_t>(i)}));
+  device.clock().advance(FRAMES * 1000 + 10000);
+  device.link(0).set_hold(false);
+  device.poll();
+  settle(10000);
+  const size_t delivered = of(MsgType::RX).size();
+  uint32_t dropped = 0;
+  for (const Wire &w : of(MsgType::RX_OVERFLOW)) {
+    codec::RxOverflow o;
+    ASSERT_TRUE(decode_body(w, o));
+    dropped += o.dropped;
+  }
+  EXPECT_GT(dropped, 0U);
+  EXPECT_EQ(delivered + dropped, static_cast<size_t>(FRAMES));
+  send(MsgType::GET_STATS, codec::GetStats{0});
+  settle(10);
+  const auto stats = of(MsgType::STATS);
+  ASSERT_EQ(stats.size(), 2U);
+  EXPECT_EQ(stats[0].body[0], stats_seq);
+  // rx_ok (first counter, u32 at offset 1) and rx_overflow (fourth, offset 13) as the second reply reads them.
+  auto counter = [&](size_t index) {
+    uint32_t v = 0;
+    for (int b = 3; b >= 0; b--)
+      v = (v << 8) | stats[1].body[1 + index * 4 + static_cast<size_t>(b)];
+    return v;
+  };
+  EXPECT_EQ(counter(3), dropped);                        // rx_overflow counts what was dropped...
+  EXPECT_EQ(counter(0), static_cast<uint32_t>(FRAMES));  // ...and rx_ok every good frame the radio received
+}
+
+TEST_F(WhiteBox, EveryLogIsDeliveredOrCountedAsDroppedWhileTheHostDoesNotRead) {
+  enable(::bridle::event_mask::LOG);
+  device.link(0).set_capacity(0);
+  device.link(0).set_hold(true);
+  // Each of these `tx` commands answers with one error. The channel is busy (a peer carrier that outlasts
+  // the test), and a command that reaches its clear-channel check answers error(channel_busy) and logs
+  // a warning. The commands that waited behind the full queue are taken in together after the release,
+  // so those that find the radio still waiting for its check are answered error(busy), with no log.
+  carrier(CH20, 500000);
+  std::vector<uint8_t> sent;
+  for (int i = 0; i < 40; i++) {
+    codec::Tx tx;
+    tx.freq_hz = CH20;
+    tx.flags = ::bridle::tx_flags::CCA;
+    tx.cca_threshold_dbm = -75;
+    const uint8_t payload[] = {1};
+    tx.payload = payload;
+    tx.payload_len = 1;
+    sent.push_back(send(MsgType::TX, tx));
+    device.clock().advance(100);
+  }
+  device.link(0).set_hold(false);
+  device.poll();
+  settle(20000);  // the commands that waited behind the full queue are taken in and answered
+  settle(20000);
+  size_t channel_busy = 0;
+  for (const Wire &w : of(MsgType::ERROR)) {
+    codec::Error e;
+    ASSERT_TRUE(decode_body(w, e));
+    if (e.code == static_cast<uint8_t>(ErrorCode::CHANNEL_BUSY))
+      channel_busy++;
+  }
+  const size_t logs = of(MsgType::LOG).size();
+  send(MsgType::GET_STATS, codec::GetStats{0});
+  settle(10);
+  const auto stats = of(MsgType::STATS);
+  ASSERT_EQ(stats.size(), 1U);
+  uint32_t log_dropped = 0;
+  for (int b = 3; b >= 0; b--)
+    log_dropped = (log_dropped << 8) | stats[0].body[1 + 8 * 4 + static_cast<size_t>(b)];  // the ninth counter
+  // A reply is never dropped: every command got its one error. A log may be: each channel_busy
+  // logged once, and what was delivered and what was counted add up to those.
+  EXPECT_EQ(of(MsgType::ERROR).size(), sent.size());
+  EXPECT_GT(channel_busy, 0U);
+  EXPECT_EQ(logs + log_dropped, channel_busy);  // whether or not the queue had to drop any
+}
+
+}  // namespace

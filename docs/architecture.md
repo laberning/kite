@@ -1,0 +1,47 @@
+# Architecture
+
+Kite is a set of raw radios behind the Bridle protocol: the host decides what to send and when, and
+the firmware turns that into precisely timed radio operations. This page maps the code and states
+the rules that keep its core portable.
+
+## Layers
+
+| Layer | Where | Contains | Builds on |
+|---|---|---|---|
+| Codec | `src/core/codec/` | COBS, CRC-16/KERMIT, framing, one decode/encode pair per message body | the host and the firmware |
+| Core | `src/core/` | Wrap-safe time (`time.h`), the 802.15.4 and `gfsk_raw` PHY facts (`profile_802154.h`, `profile_gfsk.h`), the critical-section guard (`critical_section.h`), the counters (`stats.h`), the lock-free byte ring between an interrupt and the main loop (`byte_ring.h`), the single ordered event queue with its reserved reply slots and drop rules (`event_queue.h`), the host links with link selection and the event counter (`host_link.h`), the interface for validated radio commands (`core_commands.h`), the dispatcher with the spec's check order, one reply per command (`ack`), the atomic `set_params`, the pending reboot and the `ready` builder (`dispatcher.h`), the logical timers on the platform's one alarm (`timer_queue.h`), the `log` events (`logger.h`), the strobe scheduler (`strobe.h`), the idle scan (`scan.h`), one radio's state machine with the retune guard, the preamble and sync timers, receive and transmit paths (`radio.h`), and the core that owns the radios and wires commands and events together (`kite_core.h`) | the host and the firmware |
+| HAL | `src/hal/` | Interfaces only: `RadioHal` and `CoreEvents` (`radio_hal.h`, `core_events.h`), `PlatformHal` (`platform_hal.h`), `LinkHal` (`link_hal.h`), `SpiBus` (`spi_bus.h`: the wires of an SX126x radio) | the host and the firmware |
+| Models | `src/models/` | A chip's radio as data and pure functions: `nrf52840_802154.h` (advertised radio, TX power steps, frequency register, reset cause) and `sx1262_gfsk.h` (advertised radio, the modem and packet register encodings, the receiver bandwidth grid, the interrupt bits, the timing constants) | ports and the simulator |
+| Simulator | `sim/` | Lockstep simulated time (`sim_clock.h`), the platform on it (`sim_platform.h`), host links with a bounded outbound buffer and a hold switch (`sim_link.h`), the air with frames of both profiles (`sim_air.h`), what every simulated radio shares (`sim_radio_base.h`), the nRF52840 802.15.4 radio (`sim_radio.h`) and the SX1262 `gfsk_raw` radio (`sim_gfsk_radio.h`) on it, the whole dual-band device with its core and its restarts (`sim_device.h`), the spec's control channel that drives it (`control.h`) and the trace writer (`trace.h`); `sim/main.cpp` is the `kite-sim` program | the core's HAL, the models |
+| Ports | `src/ports/nrf52840/` | The nRF52840 implementation of the HAL: the platform with the 1 MHz `t_us` clock on TIMER3, the alarm, the critical section, the reset services (`platform.h`), who owns which peripheral, timer channel, PPI channel and interrupt level (`peripherals.h`), the UART link on UARTE1 with EasyDMA reception (`uarte_link.h`), the USB CDC-ACM link (`usb_link.h`), the radio with hardware-timed transmissions and the RSSI-based clear-channel check (`radio_802154.h`), the SPI bus of an SX126x radio with the hardware-timestamped DIO1 line (`spim_bus.h`) and the GPIO helpers and status LED (`gpio.h`) | the core's HAL, the models, the Adafruit core |
+| Ports | `src/ports/sx1262/` | The SX1262 as a `RadioHal` over a `SpiBus`: the chip's command sequences, intent stored by the core's calls and run from the main loop, DIO1 edges turned into core events with their hardware timestamps, the clear-channel check (`radio_sx1262.h`); it is tested on the host against a scripted bus | the core's HAL, the models |
+| Boards | `src/boards/` | One header per board: its name, its UART pins and its LED, and for a board with an SX1262 the radio's pins, as nRF pin numbers | the firmware |
+| Composition root | `src/main.cpp` | The Arduino entry points; the only file that names concrete ports and boards | the firmware |
+
+The codec takes every message type, parameter id, error code and capability bit from
+`bridle_enums.h`, the header of a Bridle release, committed as generated in `src/bridle/` and
+updated only by `scripts/bridle-update.sh`, so a code can only come from the specification.
+
+## Layering rules
+
+`make include-graph` checks them on every `#include`:
+
+1. `src/core` includes only `src/core`, `src/hal`, the generated headers and the C/C++ standard
+   library: never chip, Arduino or nrfx headers, and never `src/models`. That is what lets it
+   build and run on the host.
+2. `src/hal` includes only `src/hal`, the generated headers and the standard library.
+3. `src/models` includes only `src/hal`, `src/core`, `src/models`, the generated headers and the
+   standard library. The core reads chip facts through `RadioHal`, so a fact lives in one model
+   and reaches both the port and the simulator.
+4. A port under `src/ports/` never includes another port.
+5. A board header under `src/boards/` names pins and ports only; `main.cpp` wires them up.
+6. `sim/` implements the `src/hal` interfaces for the host and never includes a port.
+
+The reasons for the split are in [ADR 0003](adr/0003-the-core-runs-on-hal-interfaces.md).
+
+## Toolchain
+
+PlatformIO with the Adafruit nRF52 Arduino core, used for startup, USB CDC-ACM, the UF2 bootloader
+and timing. Radio and timing peripherals are programmed through nrfx directly, and Bluefruit is
+never started, so the SoftDevice never takes the RADIO, TIMER0 or PPI. The reasons are in
+[ADR 0001](adr/0001-platformio-with-the-adafruit-nrf52-core.md).

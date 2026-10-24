@@ -1,0 +1,38 @@
+name: Bridle drift
+
+# Warns, never fails, when Bridle has published a newer protocol than the one in BRIDLE_VERSION. A newer patch
+# release of the same protocol (tooling, runner, wording) is a notice only: the wire does not change with it.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  bridle-drift:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare
+        # While laberning/bridle is private the secret BRIDLE_READ_TOKEN gives read access to its tags.
+        env:
+          BRIDLE_READ_TOKEN: ${{ secrets.BRIDLE_READ_TOKEN }}
+        run: |
+          have="$(sed -n 's/^tag=//p' BRIDLE_VERSION)"
+          have_protocol="$(sed -n 's/^protocol=//p' BRIDLE_VERSION)"
+          url="https://github.com/laberning/bridle.git"
+          if [ -n "$BRIDLE_READ_TOKEN" ]; then url="https://x-access-token:${BRIDLE_READ_TOKEN}@github.com/laberning/bridle.git"; fi
+          latest="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$url" 'bridle-v*' 2>/dev/null \
+            | sed 's#.*refs/tags/##' | grep -E '^bridle-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          latest_version="${latest#bridle-v}"
+          latest_protocol="${latest_version%.*}"
+          if [ -z "$latest" ]; then
+            echo "::notice::no Bridle release is reachable; drift check skipped"
+          elif [ "$latest" = "$have" ]; then
+            echo "BRIDLE_VERSION is the latest release ($have)"
+          elif [ "$(printf '%s\n' "$have" "$latest" | sort -V | tail -n 1)" != "$latest" ]; then
+            echo "BRIDLE_VERSION ($have) is newer than any published release ($latest)"
+          elif [ "$latest_protocol" != "$have_protocol" ]; then
+            echo "::warning::BRIDLE_VERSION names $have (protocol $have_protocol), Bridle has published $latest (protocol $latest_protocol); run scripts/bridle-update.sh $latest"
+          else
+            echo "::notice::Bridle has published $latest, a patch release of the protocol $have_protocol that $have carries; the protocol is unchanged, update when convenient"
+          fi

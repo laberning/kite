@@ -1,0 +1,1491 @@
+/// @file radio_test.cpp
+/// @brief `core/radio.h`: every transition of the spec §9 diagram (one table, each row citing the
+/// diagram), and one test per rule of the retune guard, the receive path, the transmit path, the
+/// strobe hand-over, the scan and `event_mask` gating.
+/// @ingroup kite_tests
+
+#include "core/radio.h"
+
+#include "core/profile_802154.h"
+#include "core/profile_gfsk.h"
+#include "support/fake_hal.h"
+#include "support/io868.h"
+#include "support/wire.h"
+
+#include <gtest/gtest.h>
+
+#include <functional>
+
+namespace {
+
+using namespace kite::core;
+using namespace kite::test;
+namespace codec = kite::codec;
+namespace hal = kite::hal;
+using ::bridle::ErrorCode;
+using ::bridle::MsgType;
+using ::bridle::RxAbortReason;
+
+constexpr uint32_t CH20 = 2450000000U;
+constexpr uint32_t CH26 = 2480000000U;     // the top of the band
+constexpr uint32_t CH11 = 2405000000U;     // the bottom of the band
+constexpr uint32_t SCAN_F0 = 2425000000U;  // the io idle scan's channels
+constexpr uint32_t SCAN_F1 = 2450000000U;
+constexpr uint32_t SCAN_F2 = 2475000000U;
+/// The io 868 MHz channels and modem settings (spec vector `set_params_io868`).
+constexpr uint32_t F868_CH1 = io868::CH1;
+constexpr uint32_t F868_CH2 = io868::CH2;
+constexpr uint32_t F868_CH3 = io868::CH3;
+constexpr uint32_t IO868_BITRATE = io868::BITRATE;
+constexpr uint8_t IO868_RX_LEN = io868::RX_LEN;
+constexpr uint8_t ALL_EVENTS =
+    ::bridle::event_mask::FRAME_START | ::bridle::event_mask::CRC_ERROR_RX | ::bridle::event_mask::RX_ABORT;
+
+/// A radio with the collaborators it works with, usable both in a fixture and in a table row.
+struct Rig {
+  FakePlatform platform;
+  Stats stats;
+  EventQueue queue{stats};
+  TimerQueue timers{platform};
+  uint8_t mask{0};
+  Logger logger{queue, mask};
+  FakeRadio chip;
+  Radio radio{0, chip, Radio::Env{queue, stats, timers, logger, platform, mask}};
+  std::vector<uint8_t> payload{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+
+  void configure() {
+    radio.set_profile(::bridle::PhyProfile::IEEE802154_OQPSK_250K);
+    radio.set_sfd(0x56);
+  }
+  void start_rx(uint32_t freq = CH20) {
+    configure();
+    radio.rx_on(freq, false);
+    chip.receive_freqs_.clear();
+  }
+  /// A frame whose SFD ends at the current time, announced with a PHR of @p psdu_len.
+  void frame_start(uint8_t psdu_len = 16) {
+    radio.on_frame_start(platform.now_us(), ieee802154::rx_end_deadline_us(platform.now_us(), psdu_len));
+  }
+  /// The frame of @ref psdu received on the chip's current frequency.
+  hal::RxFrame rx_frame(bool fcs_ok = true) {
+    hal::RxFrame frame;
+    frame.t_us = platform.now_us();
+    frame.freq_hz = chip.freq_hz_;
+    frame.psdu = psdu.data();
+    frame.len = static_cast<uint8_t>(psdu.size());
+    frame.rssi_dbm = -61;
+    frame.lqi = 7;
+    frame.crc = fcs_ok ? ::bridle::CrcState::OK : ::bridle::CrcState::BAD;
+    return frame;
+  }
+  std::vector<uint8_t> psdu{0x01, 0x69, 0x6F, 0x0A, 0x00, 0xDE, 0xAD};  ///< The bytes rx_frame() carries.
+
+  /// A `tx` of @ref payload on channel 20 with @p flags.
+  codec::Tx make_tx(uint8_t flags = 0) {
+    codec::Tx tx;
+    tx.radio = 0;
+    tx.freq_hz = CH20;
+    tx.flags = flags;
+    tx.payload = payload.data();
+    tx.payload_len = static_cast<uint8_t>(payload.size());
+    return tx;
+  }
+  /// A `tx` with the strobe of the io wake-up train (spec §5 example) of @p count frames.
+  codec::Tx make_strobe_tx(uint16_t count, uint8_t flags = 0) {
+    codec::Tx tx = make_tx(flags | ::bridle::tx_flags::HAS_STROBE);
+    tx.strobe = io_strobe(count, strobe_template.data(), static_cast<uint8_t>(strobe_template.size()));
+    return tx;
+  }
+  std::vector<uint8_t> strobe_template{0, 0, 0};  ///< The strobe frame make_strobe_tx() uses.
+
+  /// The `rx_scan` of Home IO Control's idle scan (spec vector `rx_scan_io_idle`): channels 15,
+  /// 20 and 25 (2425, 2450, 2475 MHz), dwell 1 ms, hold 2.5 ms.
+  codec::RxScan make_scan(uint16_t hold_us = 2500) {
+    scan_freq_bytes.clear();
+    for (uint32_t f : {SCAN_F0, SCAN_F1, SCAN_F2}) {
+      for (int i = 0; i < 4; i++)
+        scan_freq_bytes.push_back(static_cast<uint8_t>(f >> (8 * i)));
+    }
+    codec::RxScan scan;
+    scan.dwell_us = 1000;
+    scan.hold_us = hold_us;
+    scan.num_freqs = 3;
+    scan.freqs = scan_freq_bytes.data();
+    return scan;
+  }
+  std::vector<uint8_t> scan_freq_bytes;  ///< The list make_scan() points at.
+  /// Starts the io scan on a configured radio; the chip's receive record starts empty after it.
+  void start_scan(uint16_t hold_us = 2500) {
+    configure();
+    radio.rx_scan(make_scan(hold_us));
+    chip.receive_freqs_.clear();
+  }
+
+  /// The io 868 params, with @p sync_timeout_us (0 = the longest wait).
+  void configure_gfsk(uint32_t sync_timeout_us = 250000) {
+    radio.set_profile(::bridle::PhyProfile::GFSK_RAW);
+    const GfskParams wanted = io868::params(sync_timeout_us);
+    GfskParams applied;
+    ASSERT_TRUE(radio.check_gfsk(wanted, applied));
+    radio.set_gfsk(applied);
+  }
+  /// Receiving on @p freq with the radio configured; the chip's receive record starts empty.
+  void start_gfsk_rx(uint32_t freq = F868_CH2, uint32_t sync_timeout_us = 250000) {
+    configure_gfsk(sync_timeout_us);
+    radio.rx_on(freq, false);
+    chip.receive_freqs_.clear();
+  }
+  /// The sync word of a frame whose preamble was detected at the current time ends @p after_us later.
+  void sync_seen(uint32_t after_us = 600) {
+    const uint32_t t = platform.now_us() + after_us;
+    radio.on_frame_start(t, gfsk::rx_end_deadline_us(t, IO868_RX_LEN, IO868_BITRATE, 500));
+  }
+  /// The `rx_len` bytes after the sync word, as the chip hands them over.
+  hal::RxFrame gfsk_frame() {
+    raw.assign(IO868_RX_LEN, 0xA5);
+    hal::RxFrame frame;
+    frame.t_us = platform.now_us();
+    frame.freq_hz = chip.freq_hz_;
+    frame.psdu = raw.data();
+    frame.len = IO868_RX_LEN;
+    frame.rssi_dbm = -72;
+    frame.crc = ::bridle::CrcState::NOT_CHECKED;
+    return frame;
+  }
+  std::vector<uint8_t> raw;  ///< The bytes gfsk_frame() carries.
+
+  /// Everything queued so far, oldest first, removed from the queue.
+  std::vector<Wire> drain() {
+    std::vector<Wire> out;
+    QueuedEvent e;
+    while (queue.pop(e))
+      out.push_back({e.msg_type, 0, std::vector<uint8_t>(e.body, e.body + e.len)});
+    return out;
+  }
+  /// The message types of @p events.
+  static std::vector<uint8_t> types(const std::vector<Wire> &events) {
+    std::vector<uint8_t> out;
+    for (const Wire &w : events)
+      out.push_back(w.msg_type);
+    return out;
+  }
+  static constexpr uint8_t T(MsgType t) { return static_cast<uint8_t>(t); }
+  /// @p wire decoded as @p Fields; fails the test when it does not decode.
+  template<class Fields> static Fields fields(const Wire &wire) {
+    Fields out;
+    EXPECT_TRUE(decode_body(wire, out));
+    return out;
+  }
+};
+
+// === The diagram of spec §9, one row per arrow ===
+
+struct Arrow {
+  const char *arrow;                   ///< The arrow as spec §9 writes it.
+  std::function<void(Rig &)> setup;    ///< Brings the radio to the arrow's source state.
+  std::function<void(Rig &)> action;   ///< The event on the arrow.
+  RadioState from;                     ///< State before the action.
+  RadioState to;                       ///< State after.
+  std::function<void(Rig &)> check{};  ///< What else the arrow implies; may be empty.
+};
+
+TEST(RadioDiagram, EveryTransitionOfSpecSection9) {
+  const std::vector<Arrow> arrows = {
+      {"Unconfigured --> Idle: phy_profile and required params set", [](Rig &) {}, [](Rig &t) { t.configure(); },
+       RadioState::UNCONFIGURED, RadioState::IDLE},
+      {"Idle --> Rx: rx_on", [](Rig &t) { t.configure(); }, [](Rig &t) { t.radio.rx_on(CH20, false); },
+       RadioState::IDLE, RadioState::RX},
+      {"Rx --> Idle: idle", [](Rig &t) { t.start_rx(); }, [](Rig &t) { t.radio.idle(); }, RadioState::RX,
+       RadioState::IDLE},
+      {"Rx --> Rx: rx_on (another frequency)", [](Rig &t) { t.start_rx(); }, [](Rig &t) { t.radio.rx_on(CH26, false); },
+       RadioState::RX, RadioState::RX, [](Rig &t) { EXPECT_EQ(t.chip.freq_hz_, CH26); }},
+      {"Receiving --> Idle: idle (frame dropped, no rx_abort)",
+       [](Rig &t) {
+         t.mask = ALL_EVENTS;
+         t.start_rx();
+         t.frame_start();
+         t.radio.rx_on(CH26, false);  // deferred until the frame ends
+         t.drain();
+       },
+       [](Rig &t) { t.radio.idle(); }, RadioState::RECEIVING, RadioState::IDLE,
+       [](Rig &t) {
+         t.platform.advance(20000);
+         EXPECT_TRUE(t.drain().empty()) << "no rx and no rx_abort for the dropped frame";
+         EXPECT_EQ(t.stats.rx_abort, 0U);
+         EXPECT_EQ(t.chip.freq_hz_, CH20) << "the pending retune was taken, not applied to an idle chip";
+       }},
+      {"Rx --> Receiving: frame arriving (SFD)", [](Rig &t) { t.start_rx(); }, [](Rig &t) { t.frame_start(); },
+       RadioState::RX, RadioState::RECEIVING},
+      {"Receiving --> Rx: frame end (event queued, pending retune applied)",
+       [](Rig &t) {
+         t.start_rx();
+         t.frame_start();
+       },
+       [](Rig &t) { t.radio.on_frame_end(t.rx_frame()); }, RadioState::RECEIVING, RadioState::RX},
+      {"Receiving --> Rx: abort (port gave up)",
+       [](Rig &t) {
+         t.start_rx();
+         t.frame_start();
+       },
+       [](Rig &t) { t.radio.on_rx_abort(t.platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR)); },
+       RadioState::RECEIVING, RadioState::RX},
+      {"Receiving --> Rx: abort (no end after sync)",
+       [](Rig &t) {
+         t.start_rx();
+         t.frame_start();
+       },
+       [](Rig &t) { t.platform.advance(20000); }, RadioState::RECEIVING, RadioState::RX},
+      {"Idle --> Tx: tx", [](Rig &t) { t.configure(); }, [](Rig &t) { t.radio.tx(1, t.make_tx()); }, RadioState::IDLE,
+       RadioState::TX},
+      {"Rx --> Tx: tx", [](Rig &t) { t.start_rx(); }, [](Rig &t) { t.radio.tx(1, t.make_tx()); }, RadioState::RX,
+       RadioState::TX},
+      {"Receiving --> Tx: tx (rx_abort aborted_for_tx)",
+       [](Rig &t) {
+         t.start_rx();
+         t.frame_start();
+       },
+       [](Rig &t) { t.radio.tx(1, t.make_tx()); }, RadioState::RECEIVING, RadioState::TX},
+      {"Tx --> Rx: then_rx (TxMain --> Rx)",
+       [](Rig &t) {
+         t.configure();
+         t.radio.tx(1, t.make_tx(::bridle::tx_flags::THEN_RX));
+       },
+       [](Rig &t) { t.radio.on_tx_frame_done(100, 800); }, RadioState::TX, RadioState::RX},
+      {"Tx --> Idle: no then_rx (TxMain --> Idle)",
+       [](Rig &t) {
+         t.configure();
+         t.radio.tx(1, t.make_tx());
+       },
+       [](Rig &t) { t.radio.on_tx_frame_done(100, 800); }, RadioState::TX, RadioState::IDLE},
+      {"Tx --> Strobe: strobe present (the first strobe frame goes to the chip, not the main frame)",
+       [](Rig &t) { t.configure(); }, [](Rig &t) { t.radio.tx(1, t.make_strobe_tx(2)); }, RadioState::IDLE,
+       RadioState::TX,
+       [](Rig &t) {
+         ASSERT_EQ(t.chip.transmissions_.size(), 1U);
+         EXPECT_EQ(t.chip.transmissions_[0].payload.size(), 3U);
+       }},
+      {"Strobe --> TxMain: last slot + main_gap (the main frame goes to the chip)",
+       [](Rig &t) {
+         t.configure();
+         t.radio.tx(1, t.make_strobe_tx(1));
+       },
+       [](Rig &t) { t.radio.on_tx_frame_done(100, 452); }, RadioState::TX, RadioState::TX,
+       [](Rig &t) {
+         ASSERT_EQ(t.chip.transmissions_.size(), 2U);
+         EXPECT_EQ(t.chip.transmissions_[1].payload, t.payload);
+         EXPECT_TRUE(t.drain().empty());  // no tx_done for a strobe frame
+       }},
+      // The gfsk_raw arrows: a preamble is a frame arriving, and its sync timeout ends it.
+      {"Rx --> Receiving: frame arriving (preamble, gfsk_raw)", [](Rig &t) { t.start_gfsk_rx(); },
+       [](Rig &t) { t.radio.on_preamble(t.platform.now_us()); }, RadioState::RX, RadioState::RECEIVING},
+      {"Receiving --> Rx: abort (no sync word within sync_timeout_us, pending retune applied)",
+       [](Rig &t) {
+         t.start_gfsk_rx(F868_CH1, 250000);
+         t.radio.on_preamble(t.platform.now_us());
+         t.radio.rx_on(F868_CH3, false);
+       },
+       [](Rig &t) { t.platform.advance(250000); }, RadioState::RECEIVING, RadioState::RX,
+       [](Rig &t) { EXPECT_EQ(t.chip.receive_freqs_, std::vector<uint32_t>{F868_CH3}); }},
+      {"Receiving --> Rx: frame end after a preamble and a sync word (gfsk_raw)",
+       [](Rig &t) {
+         t.start_gfsk_rx();
+         t.radio.on_preamble(t.platform.now_us());
+         t.sync_seen();
+       },
+       [](Rig &t) { t.radio.on_frame_end(t.gfsk_frame()); }, RadioState::RECEIVING, RadioState::RX},
+      {"Receiving --> Tx: tx (rx_abort aborted_for_tx, a preamble is a frame too)",
+       [](Rig &t) {
+         t.start_gfsk_rx();
+         t.radio.on_preamble(t.platform.now_us());
+       },
+       [](Rig &t) { t.radio.tx(1, t.make_tx()); }, RadioState::RECEIVING, RadioState::TX},
+      // The scan arrows.
+      {"Idle --> Scan: rx_scan", [](Rig &t) { t.configure(); }, [](Rig &t) { t.radio.rx_scan(t.make_scan()); },
+       RadioState::IDLE, RadioState::SCAN,
+       [](Rig &t) { EXPECT_EQ(t.chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0}); }},
+      {"Rx --> Scan: rx_scan", [](Rig &t) { t.start_rx(); }, [](Rig &t) { t.radio.rx_scan(t.make_scan()); },
+       RadioState::RX, RadioState::SCAN},
+      {"Scan --> Rx: rx_on (another frequency)", [](Rig &t) { t.start_scan(); },
+       [](Rig &t) { t.radio.rx_on(CH26, false); }, RadioState::SCAN, RadioState::RX,
+       [](Rig &t) { EXPECT_EQ(t.chip.freq_hz_, CH26); }},
+      {"Scan --> Rx: rx_on (keeps the scan's frequency)",
+       [](Rig &t) {
+         t.start_scan();
+         t.platform.advance(1000);
+       },
+       [](Rig &t) { t.radio.rx_on(SCAN_F1, false); }, RadioState::SCAN, RadioState::RX,
+       [](Rig &t) { EXPECT_EQ(t.chip.freq_hz_, SCAN_F1); }},
+      {"Scan --> Idle: idle", [](Rig &t) { t.start_scan(); }, [](Rig &t) { t.radio.idle(); }, RadioState::SCAN,
+       RadioState::IDLE},
+      {"Scan --> Scan: dwell expired, no frame arriving and no hold (next frequency)", [](Rig &t) { t.start_scan(); },
+       [](Rig &t) { t.platform.advance(1000); }, RadioState::SCAN, RadioState::SCAN,
+       [](Rig &t) { EXPECT_EQ(t.chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1}); }},
+      {"Scan --> Receiving: frame arriving", [](Rig &t) { t.start_scan(); }, [](Rig &t) { t.frame_start(); },
+       RadioState::SCAN, RadioState::RECEIVING},
+      {"Scan --> Tx: tx", [](Rig &t) { t.start_scan(); }, [](Rig &t) { t.radio.tx(1, t.make_tx()); }, RadioState::SCAN,
+       RadioState::TX},
+      {"Receiving --> Scan: frame end while scanning (hold_us starts)",
+       [](Rig &t) {
+         t.start_scan();
+         t.frame_start();
+       },
+       [](Rig &t) { t.radio.on_frame_end(t.rx_frame()); }, RadioState::RECEIVING, RadioState::SCAN},
+      {"Receiving --> Scan: abort while scanning (hold_us starts)",
+       [](Rig &t) {
+         t.start_scan();
+         t.frame_start();
+       },
+       [](Rig &t) { t.radio.on_rx_abort(t.platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR)); },
+       RadioState::RECEIVING, RadioState::SCAN},
+  };
+  for (const Arrow &arrow : arrows) {
+    SCOPED_TRACE(arrow.arrow);
+    Rig rig;
+    arrow.setup(rig);
+    ASSERT_EQ(rig.radio.state(), arrow.from);
+    arrow.action(rig);
+    EXPECT_EQ(rig.radio.state(), arrow.to);
+    if (arrow.check)
+      arrow.check(rig);
+  }
+}
+
+/// The fixture of the rule tests: the rig's members are the test's members.
+class RadioTest : public ::testing::Test, public Rig {};
+
+// === Retune guard (spec §3.1) ===
+
+TEST_F(RadioTest, RxOn_WhileIdleStartsReceivingOnTheFrequencyItNames) {
+  configure();
+  radio.rx_on(CH26, false);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, RxOn_OnTheFrequencyTheRadioIsOnChangesNothing) {
+  start_rx(CH20);
+  radio.rx_on(CH20, false);
+  radio.rx_on(CH20, true);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, RxOn_ToTheCurrentFrequencyCancelsAPendingRetuneAndNeverAbortsAFrame) {
+  mask = ALL_EVENTS;
+  start_rx(CH20);
+  frame_start();
+  drain();
+  radio.rx_on(CH26, false);  // pending
+  radio.rx_on(CH20, true);   // back to the frequency the frame is on: nothing to retune, nothing to abort
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  EXPECT_TRUE(drain().empty());
+  radio.on_frame_end(rx_frame());
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "the cancelled retune was not applied";
+}
+
+TEST_F(RadioTest, Retune_InRxAppliesAtOnce) {
+  start_rx();
+  radio.rx_on(CH26, false);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Retune_DuringFrameWaitsForItsEnd) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Retune_FrameEventsCarryTheFrequencyTheFrameStartedOn) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.on_frame_end(rx_frame());
+  const auto events = drain();
+  ASSERT_EQ(types(events), (std::vector<uint8_t>{T(MsgType::FRAME_START), T(MsgType::RX)}));
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).freq_hz, CH20);
+}
+
+TEST_F(RadioTest, Retune_PendingOneIsReplacedByANewerOne) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.rx_on(CH11, false);
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH11});
+}
+
+TEST_F(RadioTest, Retune_PendingOneAppliesAfterAnAbortToo) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.on_rx_abort(platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR));
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+}
+
+TEST_F(RadioTest, Retune_ForcedMidFrameAbortsItAndAppliesAtOnce) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  drain();
+  radio.rx_on(CH26, true);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  const auto abort = fields<codec::FrameEvent>(events[0]);
+  EXPECT_EQ(abort.code, static_cast<uint8_t>(RxAbortReason::FORCED_RETUNE));
+  EXPECT_EQ(abort.freq_hz, CH20);
+  EXPECT_EQ(stats.rx_abort, 1U);
+}
+
+TEST_F(RadioTest, Retune_ForcedSupersedesAPendingOne) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH11, false);
+  radio.rx_on(CH26, true);
+  frame_start();
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});  // CH11 never applied
+}
+
+TEST_F(RadioTest, Retune_DuringTxAppliesAfterIt) {
+  configure();
+  radio.tx(1, make_tx(::bridle::tx_flags::THEN_RX));
+  radio.rx_on(CH26, true);  // even forced: nothing is being received
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Retune_RxOnDuringTxWithoutThenRxReceivesOnTheNewFrequencyAfterIt) {
+  configure();
+  radio.tx(1, make_tx());
+  radio.rx_on(CH26, false);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Retune_PendingOneIsDroppedByIdle) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.idle();
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  chip.receive_freqs_.clear();
+  radio.rx_on(CH11, false);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH11});
+}
+
+// === Receive path ===
+
+TEST_F(RadioTest, Rx_FrameIsQueuedWithItsFields) {
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX)});
+  const auto rx = fields<codec::Rx>(events[0]);
+  EXPECT_EQ(rx.freq_hz, CH20);
+  EXPECT_EQ(rx.rssi_dbm, -61);
+  EXPECT_EQ(rx.lqi, 7);
+  EXPECT_EQ(rx.crc, static_cast<uint8_t>(::bridle::CrcState::OK));
+  EXPECT_EQ(std::vector<uint8_t>(rx.payload, rx.payload + rx.payload_len), psdu);
+  EXPECT_EQ(stats.rx_ok, 1U);
+}
+
+TEST_F(RadioTest, Rx_FrameEndWithoutARetuneDoesNotTouchTheChip) {
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame());
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+}
+
+TEST_F(RadioTest, Rx_EventsOutsideAReceptionAreIgnored) {
+  mask = ALL_EVENTS;
+  configure();
+  frame_start();  // idle
+  radio.on_frame_end(rx_frame());
+  radio.on_rx_abort(0, 0);
+  EXPECT_TRUE(drain().empty());
+  radio.rx_on(CH20, false);
+  radio.on_frame_end(rx_frame());  // no frame_start first
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_ok, 0U);
+}
+
+TEST_F(RadioTest, Rx_SecondFrameStartInsideAFrameChangesNothing) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  frame_start();
+  EXPECT_EQ(drain().size(), 1U);
+}
+
+TEST_F(RadioTest, Rx_EndTimeoutAbortsAFrameThatNeverEnds) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start(16);
+  drain();
+  const uint32_t deadline = ieee802154::rx_end_deadline_us(platform.now_us(), 16);
+  platform.advance_to(deadline - 1);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  platform.advance_to(deadline);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).code, static_cast<uint8_t>(RxAbortReason::NO_END_AFTER_SYNC));
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH20});  // listening afresh
+}
+
+TEST_F(RadioTest, Rx_EndTimeoutWaitsWhilePortHasAnUnservicedEndSignal) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start(16);
+  drain();
+  chip.end_pending_ = true;  // the chip signalled the end in time; the port's main loop has not read it yet
+  platform.advance_to(ieee802154::rx_end_deadline_us(platform.now_us(), 16) + 3000);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  EXPECT_TRUE(drain().empty());
+  chip.end_pending_ = false;  // serviced: no frame came, so the next look aborts
+  platform.advance(2000);
+  EXPECT_EQ(types(drain()), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+}
+
+TEST_F(RadioTest, Rx_EndTimeoutWithAPendingRetuneRetunesOnce) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  platform.advance(20000);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+}
+
+TEST_F(RadioTest, Rx_FrameEndStopsTheEndTimeout) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame());
+  drain();
+  platform.advance(20000);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_FALSE(platform.armed_);
+}
+
+TEST_F(RadioTest, Rx_IdleMidFrameDropsItSilently) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  drain();
+  radio.idle();
+  platform.advance(20000);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_EQ(stats.rx_abort, 0U);
+}
+
+TEST_F(RadioTest, Rx_RssiIsTheChipsLevel) {
+  start_rx();
+  chip.rssi_dbm_ = -42;
+  EXPECT_EQ(radio.rssi(), -42);
+}
+
+// === event_mask gating (spec §4) ===
+
+TEST_F(RadioTest, EventMask_ClearMeansNoFrameStartNoBadCrcNoAbort) {
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame(false));
+  frame_start();
+  radio.on_rx_abort(platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR));
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, EventMask_CountersCountWhateverTheMask) {
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame(false));
+  frame_start();
+  radio.on_rx_abort(platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR));
+  frame_start();
+  radio.on_frame_end(rx_frame(true));
+  EXPECT_EQ(stats.rx_crc_err, 1U);
+  EXPECT_EQ(stats.rx_abort, 1U);
+  EXPECT_EQ(stats.rx_ok, 1U);
+}
+
+TEST_F(RadioTest, EventMask_GoodFramesAreReportedWithoutAnyBit) {
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame(true));
+  EXPECT_EQ(types(drain()), std::vector<uint8_t>{T(MsgType::RX)});
+}
+
+TEST_F(RadioTest, EventMask_EachBitEnablesOnlyItsOwnEvent) {
+  using namespace ::bridle::event_mask;
+  struct Case {
+    uint8_t bit;
+    std::vector<uint8_t> expected;  ///< What one frame with a bad FCS and one abort produce.
+  };
+  const Case cases[] = {
+      {FRAME_START, {T(MsgType::FRAME_START), T(MsgType::FRAME_START)}},
+      {CRC_ERROR_RX, {T(MsgType::RX)}},
+      {RX_ABORT, {T(MsgType::RX_ABORT)}},
+  };
+  for (const Case &c : cases) {
+    SCOPED_TRACE(int(c.bit));
+    Rig rig;
+    rig.mask = c.bit;
+    rig.start_rx();
+    rig.frame_start();
+    rig.radio.on_frame_end(rig.rx_frame(false));
+    rig.frame_start();
+    rig.radio.on_rx_abort(rig.platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR));
+    EXPECT_EQ(Rig::types(rig.drain()), c.expected);
+  }
+}
+
+TEST_F(RadioTest, EventMask_BadCrcRxCarriesTheBadState) {
+  mask = ::bridle::event_mask::CRC_ERROR_RX;
+  start_rx();
+  frame_start();
+  radio.on_frame_end(rx_frame(false));
+  const auto events = drain();
+  ASSERT_EQ(events.size(), 1U);
+  EXPECT_EQ(fields<codec::Rx>(events[0]).crc, static_cast<uint8_t>(::bridle::CrcState::BAD));
+}
+
+// === Transmit path (spec §3.1, §5) ===
+
+TEST_F(RadioTest, Tx_HandsTheFrameToTheChipAndAnswersTxDone) {
+  configure();
+  radio.tx(9, make_tx());
+  ASSERT_EQ(chip.transmissions_.size(), 1U);
+  const auto &sent = chip.transmissions_[0];
+  EXPECT_EQ(sent.request.freq_hz, CH20);
+  EXPECT_EQ(sent.payload, payload);
+  EXPECT_FALSE(sent.request.then_rx);
+  EXPECT_FALSE(sent.request.cca);
+  EXPECT_TRUE(drain().empty());  // nothing is answered before the frame is out
+  radio.on_tx_frame_done(150, 950);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::TX_DONE)});
+  const auto done = fields<codec::TxDone>(events[0]);
+  EXPECT_EQ(done.cmd_seq, 9);
+  EXPECT_EQ(done.radio, 0);
+  EXPECT_EQ(done.t_main_start_us, 150U);
+  EXPECT_EQ(done.t_main_end_us, 950U);
+  EXPECT_EQ(stats.tx_ok, 1U);
+}
+
+TEST_F(RadioTest, Tx_StartsWithinTheStartLatencyBound) {
+  configure();
+  platform.now_ = 5000;
+  radio.tx(1, make_tx(::bridle::tx_flags::CCA));
+  const uint32_t lead = chip.transmissions_.at(0).request.start_us - platform.now_;
+  EXPECT_GE(lead, chip.info().ramp_up_us);  // never in the past
+  EXPECT_LE(lead, 1000U);                   // spec §5: at most 1 ms, CCA included
+}
+
+TEST_F(RadioTest, Tx_StartLatencyHoldsAcrossTheClockWrap) {
+  configure();
+  platform.now_ = 0xFFFFFFF0U;
+  radio.tx(1, make_tx());
+  const uint32_t lead = chip.transmissions_.at(0).request.start_us - platform.now_;  // modulo 2^32
+  EXPECT_GE(lead, chip.info().ramp_up_us);
+  EXPECT_LE(lead, 1000U);
+}
+
+TEST_F(RadioTest, Tx_AtTimeStartsAtTheGivenTime) {
+  configure();
+  codec::Tx tx = make_tx(::bridle::tx_flags::AT_TIME);
+  tx.t_main_us = 123456;
+  radio.tx(1, tx);
+  EXPECT_EQ(chip.transmissions_.at(0).request.start_us, 123456U);
+}
+
+TEST_F(RadioTest, Tx_PassesCcaThresholdThenRxAndPreambleOn) {
+  configure();
+  codec::Tx tx = make_tx(::bridle::tx_flags::CCA | ::bridle::tx_flags::THEN_RX);
+  tx.cca_threshold_dbm = -77;
+  tx.preamble_bytes = 8;
+  radio.tx(1, tx);
+  const auto &request = chip.transmissions_.at(0).request;
+  EXPECT_TRUE(request.cca);
+  EXPECT_EQ(request.cca_threshold_dbm, -77);
+  EXPECT_TRUE(request.then_rx);
+  EXPECT_EQ(request.preamble_bytes, 8U);
+}
+
+TEST_F(RadioTest, Tx_FrequencyBecomesTheCurrentOneSoAnRxOnToItChangesNothingAfterThenRx) {
+  configure();
+  codec::Tx tx = make_tx(::bridle::tx_flags::THEN_RX);
+  tx.freq_hz = CH26;
+  radio.tx(1, tx);
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "the shortcut left the chip listening on CH26";
+  radio.rx_on(CH26, false);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Tx_DuringReceptionAbortsItForTheTransmission) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  drain();
+  radio.tx(1, make_tx());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).code, static_cast<uint8_t>(RxAbortReason::ABORTED_FOR_TX));
+  EXPECT_EQ(chip.transmissions_.size(), 1U);
+  platform.advance(20000);  // the end timer must be gone
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, Tx_NoReceptionWhileTransmitting) {
+  mask = ALL_EVENTS;
+  start_rx();
+  radio.tx(1, make_tx());
+  frame_start();
+  radio.on_frame_end(rx_frame());
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(radio.state(), RadioState::TX);
+}
+
+TEST_F(RadioTest, Tx_DropsAPendingRetuneBecauseItsFrequencyIsTheCurrentOne) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH11, false);
+  radio.tx(1, make_tx());
+  radio.on_tx_frame_done(100, 800);
+  radio.rx_on(CH20, false);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH20});
+}
+
+TEST_F(RadioTest, Tx_ThenRxLeavesTheChipListeningWithoutAReceiveCall) {
+  configure();
+  radio.tx(1, make_tx(::bridle::tx_flags::THEN_RX));
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_TRUE(chip.receive_freqs_.empty());  // the chip's shortcut did it
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  frame_start();
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+}
+
+TEST_F(RadioTest, Tx_RxOnDuringTxWinsOverNoThenRx) {
+  configure();
+  radio.tx(1, make_tx());
+  radio.rx_on(make_tx().freq_hz, false);
+  EXPECT_EQ(radio.state(), RadioState::TX);
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH20});
+}
+
+TEST_F(RadioTest, Tx_IdleDuringTxWinsOverThenRx) {
+  configure();
+  radio.tx(1, make_tx(::bridle::tx_flags::THEN_RX));
+  radio.idle();
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_GE(chip.idle_calls_, 1);
+}
+
+// === Strobe hand-over (the schedule itself: strobe_test.cpp) ===
+
+TEST_F(RadioTest, Strobe_OneTxDoneAfterTheMainFrameCarryingTheCounts) {
+  configure();
+  radio.tx(8, make_strobe_tx(2, ::bridle::tx_flags::THEN_RX));
+  for (int k = 0; k < 2; k++) {
+    platform.now_ = chip.transmissions_.back().request.start_us + 352;
+    radio.on_tx_frame_done(platform.now_ - 352, platform.now_);
+    EXPECT_EQ(radio.state(), RadioState::TX);
+    EXPECT_TRUE(drain().empty());
+  }
+  ASSERT_EQ(chip.transmissions_.size(), 3U);
+  EXPECT_EQ(chip.transmissions_[2].payload, payload);
+  radio.on_tx_frame_done(5000, 5900);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::TX_DONE)});
+  const auto done = fields<codec::TxDone>(events[0]);
+  EXPECT_EQ(done.cmd_seq, 8);
+  EXPECT_EQ(done.t_main_start_us, 5000U);  // the main frame's times, not a strobe frame's
+  EXPECT_EQ(done.t_main_end_us, 5900U);
+  EXPECT_EQ(done.strobe_sent, 2);
+  EXPECT_EQ(done.strobe_late, 0);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_EQ(stats.tx_ok, 1U);
+}
+
+TEST_F(RadioTest, Strobe_SkippedSlotsAreReportedInTxDone) {
+  configure();
+  radio.tx(8, make_strobe_tx(3));
+  const uint32_t start = chip.transmissions_[0].request.start_us;
+  // The first frame ends 2.5 periods late: slots 1 and 2 have passed, so the main frame follows.
+  platform.now_ = start + 352 + 2500;
+  radio.on_tx_frame_done(start, start + 352);
+  ASSERT_EQ(chip.transmissions_.size(), 2U);
+  EXPECT_EQ(chip.transmissions_[1].payload, payload);
+  radio.on_tx_frame_done(platform.now_, platform.now_ + 900);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::TX_DONE)});
+  const auto done = fields<codec::TxDone>(events[0]);
+  EXPECT_EQ(done.strobe_sent, 1);
+  EXPECT_EQ(done.strobe_late, 2);
+}
+
+TEST_F(RadioTest, Strobe_APlainTxAfterAStrobeReportsNoStrobe) {
+  configure();
+  radio.tx(1, make_strobe_tx(1));
+  radio.on_tx_frame_done(1, 2);  // the strobe frame
+  radio.on_tx_frame_done(3, 4);  // the main frame
+  drain();
+  radio.tx(2, make_tx());
+  radio.on_tx_frame_done(5, 6);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::TX_DONE)});
+  const auto done = fields<codec::TxDone>(events[0]);
+  EXPECT_EQ(done.strobe_sent, 0);
+  EXPECT_EQ(done.strobe_late, 0);
+}
+
+TEST_F(RadioTest, Strobe_AtTimeIsTheMainFramesStart) {
+  configure();
+  platform.now_ = 1000;
+  codec::Tx tx = make_strobe_tx(2, ::bridle::tx_flags::AT_TIME);
+  tx.t_main_us = 500000;
+  radio.tx(1, tx);
+  radio.on_tx_frame_done(0, 0);
+  radio.on_tx_frame_done(0, 0);
+  EXPECT_EQ(chip.transmissions_.back().request.start_us, 500000U);
+}
+
+TEST_F(RadioTest, Strobe_CcaBusyOnTheFirstFrameSendsNothingAndCancelsTheTrain) {
+  configure();
+  radio.tx(8, make_strobe_tx(4, ::bridle::tx_flags::CCA | ::bridle::tx_flags::THEN_RX));
+  EXPECT_TRUE(chip.transmissions_[0].request.cca);
+  radio.on_tx_busy(-40);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::ERROR)});
+  EXPECT_EQ(fields<codec::Error>(events[0]).code, static_cast<uint8_t>(ErrorCode::CHANNEL_BUSY));
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_EQ(chip.transmissions_.size(), 1U);
+  radio.on_tx_frame_done(1, 2);  // a stray event of the cancelled train changes nothing
+  EXPECT_EQ(chip.transmissions_.size(), 1U);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, Strobe_FaultCancelsTheTrain) {
+  configure();
+  radio.tx(8, make_strobe_tx(4));
+  radio.on_radio_fault(3);
+  drain();
+  radio.on_tx_frame_done(1, 2);
+  EXPECT_EQ(chip.transmissions_.size(), 1U);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+}
+
+TEST_F(RadioTest, Strobe_ProfileChangeCancelsTheTrain) {
+  configure();
+  radio.tx(8, make_strobe_tx(4));
+  radio.set_profile(::bridle::PhyProfile::IEEE802154_OQPSK_250K);
+  EXPECT_EQ(radio.state(), RadioState::UNCONFIGURED);
+  radio.on_tx_frame_done(1, 2);  // ignored: the radio is not transmitting
+  EXPECT_EQ(chip.transmissions_.size(), 1U);
+}
+
+// === Clear-channel check (spec §5) ===
+
+TEST_F(RadioTest, ChannelBusy_WithThenRxListensOnTheTxFrequency) {
+  configure();
+  codec::Tx tx = make_tx(::bridle::tx_flags::CCA | ::bridle::tx_flags::THEN_RX);
+  tx.freq_hz = CH26;
+  radio.tx(4, tx);
+  radio.on_tx_busy(-55);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::ERROR)});  // no tx_done
+  const auto error = fields<codec::Error>(events[0]);
+  EXPECT_EQ(error.cmd_seq, 4);
+  EXPECT_EQ(error.code, static_cast<uint8_t>(ErrorCode::CHANNEL_BUSY));
+  EXPECT_EQ(static_cast<int16_t>(error.detail), -55);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_EQ(stats.tx_err, 1U);
+  EXPECT_EQ(stats.tx_ok, 0U);
+}
+
+TEST_F(RadioTest, ChannelBusy_WithoutThenRxLeavesTheRadioIdle) {
+  configure();
+  radio.tx(4, make_tx(::bridle::tx_flags::CCA));
+  radio.on_tx_busy(-55);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_FALSE(chip.receiving_);
+}
+
+TEST_F(RadioTest, ChannelBusy_ReportsALevelAboveZeroToo) {
+  configure();
+  radio.tx(4, make_tx(::bridle::tx_flags::CCA));
+  radio.on_tx_busy(5);
+  EXPECT_EQ(static_cast<int16_t>(fields<codec::Error>(drain().at(0)).detail), 5);
+}
+
+TEST_F(RadioTest, TxEventsOutsideATransmissionAreIgnored) {
+  start_rx();
+  radio.on_tx_busy(-55);
+  radio.on_tx_frame_done(1, 2);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.tx_err, 0U);
+  EXPECT_EQ(stats.tx_ok, 0U);
+}
+
+// === Faults and params ===
+
+TEST_F(RadioTest, Fault_DuringTxAnswersTheTxAndIdlesTheRadio) {
+  configure();
+  radio.tx(6, make_tx(::bridle::tx_flags::THEN_RX));
+  radio.on_radio_fault(0x1234);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::ERROR)});
+  const auto error = fields<codec::Error>(events[0]);
+  EXPECT_EQ(error.cmd_seq, 6);
+  EXPECT_EQ(error.code, static_cast<uint8_t>(ErrorCode::RADIO_FAULT));
+  EXPECT_EQ(error.detail, 0x1234);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_FALSE(chip.receiving_);
+  EXPECT_EQ(stats.tx_err, 1U);
+}
+
+TEST_F(RadioTest, Fault_WhileReceivingStopsTheReceiver) {
+  start_rx();
+  frame_start();
+  radio.on_radio_fault(7);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_EQ(stats.tx_err, 0U);
+  EXPECT_EQ(types(drain()), std::vector<uint8_t>{T(MsgType::ERROR)});
+  platform.advance(20000);
+  EXPECT_TRUE(drain().empty());  // the end timer died with the frame
+}
+
+TEST_F(RadioTest, SetProfile_StopsTheRadioAndForgetsTheSfd) {
+  start_rx();
+  frame_start();
+  radio.set_profile(::bridle::PhyProfile::IEEE802154_OQPSK_250K);
+  EXPECT_EQ(radio.state(), RadioState::UNCONFIGURED);
+  EXPECT_FALSE(chip.receiving_);
+  platform.advance(20000);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, SetTestFcsXor_ReachesTheChip) {
+  radio.set_test_fcs_xor(0xBEEF);
+  EXPECT_EQ(chip.test_fcs_xor_, 0xBEEF);
+}
+
+TEST_F(RadioTest, SetSfd_ReachesTheChip) {
+  configure();
+  radio.set_sfd(0xA7);
+  EXPECT_EQ(chip.sfd_, 0xA7);
+  EXPECT_EQ(radio.config().sfd, 0xA7);
+}
+
+TEST_F(RadioTest, SetTxPower_ReturnsWhatTheChipApplied) {
+  chip.applied_power_dbm_ = -4;
+  EXPECT_EQ(radio.set_tx_power(-3), -4);
+  EXPECT_EQ(chip.requested_power_dbm_, -3);
+  EXPECT_EQ(radio.config().tx_power_dbm, -4);
+}
+
+TEST_F(RadioTest, Reset_StopsTheRadioAndItsEndTimer) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  drain();
+  radio.reset();
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_FALSE(chip.receiving_);
+  platform.advance(20000);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, ChannelBusy_IsLoggedAsAWarningWhenLogIsEnabled) {
+  mask = ::bridle::event_mask::LOG;
+  configure();
+  radio.tx(4, make_tx(::bridle::tx_flags::CCA));
+  radio.on_tx_busy(-55);
+  EXPECT_EQ(types(drain()), (std::vector<uint8_t>{T(MsgType::ERROR), T(MsgType::LOG)}));
+}
+
+// === Scan (spec §3.1; the schedule itself: scan_test.cpp) ===
+
+TEST_F(RadioTest, Scan_HopsRetuneTheChipThroughTheList) {
+  start_scan();
+  platform.advance(1000);
+  platform.advance(1000);
+  platform.advance(1000);
+  EXPECT_EQ(chip.receive_freqs_, (std::vector<uint32_t>{SCAN_F1, SCAN_F2, SCAN_F0}));
+}
+
+TEST_F(RadioTest, Scan_ADwellThatExpiresDuringAFrameDoesNotCutItOff) {
+  start_scan(0);
+  platform.advance(900);
+  frame_start(100);  // a long frame, arriving across the dwell expiry at 1000
+  platform.advance(400);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  radio.on_frame_end(rx_frame());
+  platform.advance(0);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1});  // the hop that waited goes on
+}
+
+TEST_F(RadioTest, Scan_AFrameEndHoldsTheFrequencyAndEachFrameRestartsTheHold) {
+  start_scan(2500);
+  platform.advance(500);
+  frame_start();
+  radio.on_frame_end(rx_frame());  // hold until 3000
+  platform.advance(1500);
+  frame_start();
+  radio.on_frame_end(rx_frame());  // hold until 4500
+  platform.advance_to(4499);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+  platform.advance_to(4500);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1});
+}
+
+TEST_F(RadioTest, Scan_APortAbortStartsAHoldToo) {
+  start_scan(2500);
+  platform.advance(500);
+  frame_start();
+  radio.on_rx_abort(platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR));
+  platform.advance_to(2999);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0});  // the receiver restarted, no hop yet
+  platform.advance_to(3000);
+  EXPECT_EQ(chip.receive_freqs_, (std::vector<uint32_t>{SCAN_F0, SCAN_F1}));
+}
+
+TEST_F(RadioTest, Scan_AFrameThatNeverEndsStartsAHoldWhenTheEndTimeoutAbortsIt) {
+  start_scan(2500);
+  frame_start(16);
+  const uint32_t deadline = ieee802154::rx_end_deadline_us(platform.now_us(), 16);
+  platform.advance_to(deadline);  // the timeout aborts the frame and the hold starts
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0});
+  platform.advance_to(deadline + 2499);  // past the dwell deadline, still held
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0});
+  platform.advance_to(deadline + 2500);
+  EXPECT_EQ(chip.receive_freqs_, (std::vector<uint32_t>{SCAN_F0, SCAN_F1}));
+}
+
+TEST_F(RadioTest, Scan_AnAbortForTxStartsNoHoldBecauseTheScanEnds) {
+  mask = ALL_EVENTS;
+  start_scan(2500);
+  frame_start();
+  radio.tx(1, make_tx(::bridle::tx_flags::THEN_RX));
+  radio.on_tx_frame_done(100, 800);
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());  // no hop, no hold: the scan is over
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Scan_TuneEndsTheScan) {
+  start_scan();
+  radio.rx_on(CH26, false);
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Scan_TuneDuringAFrameEndsTheScanAndAppliesAfterTheFrame) {
+  start_scan();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());  // and no hold or hop follows
+}
+
+TEST_F(RadioTest, Scan_RxOnKeepsTheScansFrequencyAndEndsTheScan) {
+  start_scan();
+  platform.advance(1000);  // now on F1
+  chip.receive_freqs_.clear();
+  radio.rx_on(SCAN_F1, false);
+  EXPECT_TRUE(chip.receive_freqs_.empty());  // already there: no retune
+  EXPECT_EQ(chip.freq_hz_, SCAN_F1);
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Scan_IdleEndsTheScan) {
+  start_scan();
+  radio.idle();
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_FALSE(platform.armed_);
+}
+
+TEST_F(RadioTest, Scan_TxEndsTheScanAndReceivesOnTheTxFrequencyAfterwards) {
+  start_scan();
+  platform.advance(1000);  // scanning F1
+  codec::Tx tx = make_tx(::bridle::tx_flags::THEN_RX);
+  tx.freq_hz = CH26;
+  radio.tx(1, tx);
+  radio.on_tx_frame_done(100, 800);
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_EQ(chip.transmissions_.at(0).request.freq_hz, CH26);
+}
+
+TEST_F(RadioTest, Scan_ACcaTxMeasuresItsOwnFrequencyNotTheScans) {
+  start_scan();
+  platform.advance(1000);  // the chip is on F1 = channel 20
+  codec::Tx tx = make_tx(::bridle::tx_flags::CCA);
+  tx.freq_hz = CH26;
+  tx.cca_threshold_dbm = -70;
+  radio.tx(1, tx);
+  const auto &request = chip.transmissions_.at(0).request;
+  EXPECT_TRUE(request.cca);
+  EXPECT_EQ(request.freq_hz, CH26);
+}
+
+TEST_F(RadioTest, Scan_ABusyChannelAfterAScanLeavesNoScanBehind) {
+  start_scan();
+  codec::Tx tx = make_tx(::bridle::tx_flags::CCA | ::bridle::tx_flags::THEN_RX);
+  radio.tx(1, tx);
+  radio.on_tx_busy(-40);
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+}
+
+TEST_F(RadioTest, Scan_ANewScanReplacesARunningOne) {
+  start_scan();
+  platform.advance(1000);
+  radio.rx_scan(make_scan());
+  EXPECT_EQ(chip.receive_freqs_.back(), SCAN_F0);  // starts over on its first frequency
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+}
+
+TEST_F(RadioTest, Scan_StartedDuringAFrameBeginsWhenTheFrameEnds) {
+  start_rx(CH26);
+  frame_start();
+  radio.rx_scan(make_scan());
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  EXPECT_TRUE(chip.receive_freqs_.empty());  // the frame is not cut off
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0});
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+  platform.advance_to(platform.now_ + 999);
+  EXPECT_EQ(chip.receive_freqs_.size(), 1U);  // no hold: the frame was not the scan's
+  platform.advance(1);
+  EXPECT_EQ(chip.receive_freqs_.size(), 2U);
+}
+
+TEST_F(RadioTest, Scan_AnIdleWhileItWaitsForAFrameCancelsIt) {
+  start_rx(CH26);
+  frame_start();
+  radio.rx_scan(make_scan());
+  radio.idle();
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+}
+
+TEST_F(RadioTest, Scan_StartedDuringTxBeginsWhenTheTxEnds) {
+  configure();
+  radio.tx(1, make_tx());
+  radio.rx_scan(make_scan());
+  EXPECT_EQ(radio.state(), RadioState::TX);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0});
+}
+
+TEST_F(RadioTest, Scan_AnRxOnAfterAScanDuringTxCancelsTheScan) {
+  configure();
+  radio.tx(1, make_tx());
+  radio.rx_scan(make_scan());
+  radio.rx_on(CH26, false);
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(radio.state(), RadioState::RX);  // the scan is gone; the radio receives on the frequency rx_on named
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  platform.advance(10000);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26}) << "no scan hops";
+}
+
+TEST_F(RadioTest, Scan_ASetProfileEndsTheScan) {
+  start_scan();
+  radio.set_profile(::bridle::PhyProfile::IEEE802154_OQPSK_250K);
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  EXPECT_FALSE(platform.armed_);
+}
+
+TEST_F(RadioTest, Scan_RssiWorksWhileScanning) {
+  start_scan();
+  chip.rssi_dbm_ = -50;
+  EXPECT_EQ(radio.rssi(), -50);
+}
+
+// === gfsk_raw: preamble, sync timeout, the frame without a CRC ===
+
+class GfskRadioTest : public ::testing::Test, public Rig {};
+
+TEST_F(GfskRadioTest, TheRadioIsConfiguredByItsFourRequiredParamsNotByAnSfd) {
+  radio.set_profile(::bridle::PhyProfile::GFSK_RAW);
+  EXPECT_EQ(radio.state(), RadioState::UNCONFIGURED);
+  radio.set_sfd(0x56);  // an 802.15.4 param: it does not make a gfsk_raw radio ready
+  EXPECT_EQ(radio.state(), RadioState::UNCONFIGURED);
+  configure_gfsk();
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  ASSERT_EQ(chip.gfsk_requests_.size(), 1U);
+  EXPECT_EQ(chip.gfsk_requests_[0].bitrate_bps, IO868_BITRATE);
+  EXPECT_EQ(chip.gfsk_requests_[0].sync_len, 3);
+}
+
+TEST_F(GfskRadioTest, TheAppliedBandwidthIsKeptAndAPortRefusalLeavesTheOldParams) {
+  chip.gfsk_bandwidth_rounding_hz_ = 600;
+  configure_gfsk();
+  EXPECT_EQ(radio.config().gfsk.modem.rx_bw_hz, 117900U);
+  GfskParams wanted = radio.config().gfsk;
+  wanted.modem.bitrate_bps = 1000000;
+  GfskParams applied;
+  chip.refuse_gfsk_ = true;
+  EXPECT_FALSE(radio.check_gfsk(wanted, applied));
+  EXPECT_EQ(radio.config().gfsk.modem.bitrate_bps, IO868_BITRATE);
+}
+
+TEST_F(GfskRadioTest, APhyProfileBringsTheGfskParamsBackToTheirDefaults) {
+  configure_gfsk(1234);
+  radio.set_profile(::bridle::PhyProfile::GFSK_RAW);
+  EXPECT_EQ(radio.state(), RadioState::UNCONFIGURED);
+  EXPECT_EQ(radio.config().gfsk.sync_timeout_us, 0U);
+  EXPECT_EQ(radio.config().gfsk.modem.preamble_detect_bits, hal::GfskConfig::DEFAULT_PREAMBLE_DETECT_BITS);
+  EXPECT_EQ(radio.config().gfsk.set, 0);
+}
+
+TEST_F(GfskRadioTest, APreambleIsAFrameArrivingAndQueuesFrameStartWithStagePreamble) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx();
+  platform.now_ = 1500;
+  radio.on_preamble(1500);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::FRAME_START)});
+  const auto start = fields<codec::FrameEvent>(events[0]);
+  EXPECT_EQ(start.t_us, 1500U);
+  EXPECT_EQ(start.freq_hz, F868_CH2);
+  EXPECT_EQ(start.code, static_cast<uint8_t>(::bridle::FrameStage::PREAMBLE));
+}
+
+TEST_F(GfskRadioTest, ThePreambleEventIsOnlyQueuedWhenFrameStartIsEnabled) {
+  mask = ::bridle::event_mask::RX_ABORT;
+  start_gfsk_rx();
+  radio.on_preamble(platform.now_us());
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(GfskRadioTest, TheSyncWordAfterAPreambleQueuesStageSyncAndKeepsTheFrame) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx();
+  radio.on_preamble(platform.now_us());
+  platform.advance(600);
+  sync_seen(0);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  const auto events = drain();
+  ASSERT_EQ(types(events), (std::vector<uint8_t>{T(MsgType::FRAME_START), T(MsgType::FRAME_START)}));
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).code, static_cast<uint8_t>(::bridle::FrameStage::PREAMBLE));
+  EXPECT_EQ(fields<codec::FrameEvent>(events[1]).code, static_cast<uint8_t>(::bridle::FrameStage::SYNC));
+  platform.advance(1000000);  // the sync timeout no longer applies; the end timeout aborts it
+  const auto later = drain();
+  ASSERT_EQ(types(later), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(later[0]).code, static_cast<uint8_t>(RxAbortReason::NO_END_AFTER_SYNC));
+}
+
+TEST_F(GfskRadioTest, ASyncWordWithoutAPreambleEventStartsTheFrameAsOnA802154Radio) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx();
+  sync_seen();
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::FRAME_START)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).code, static_cast<uint8_t>(::bridle::FrameStage::SYNC));
+}
+
+TEST_F(GfskRadioTest, APreambleWithoutASyncWordAbortsAfterTheSyncTimeoutAndListensAfresh) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx(F868_CH1, 250000);
+  platform.now_ = 4000;
+  radio.on_preamble(4000);
+  drain();
+  platform.advance_to(4000 + 250000 - 1);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  platform.advance_to(4000 + 250000);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  const auto abort = fields<codec::FrameEvent>(events[0]);
+  EXPECT_EQ(abort.code, static_cast<uint8_t>(RxAbortReason::NO_SYNC_AFTER_PREAMBLE));
+  EXPECT_EQ(abort.freq_hz, F868_CH1);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{F868_CH1});  // the chip may be stuck inside the preamble
+  EXPECT_EQ(stats.rx_abort, 1U);
+}
+
+TEST_F(GfskRadioTest, ASyncTimeoutOfZeroWaitsTheLongestWait) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx(F868_CH2, 0);
+  radio.on_preamble(platform.now_us());
+  drain();
+  platform.advance(gfsk::SYNC_TIMEOUT_MAX_US - 1);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);  // longer than a 4096-byte preamble (859 ms)
+  platform.advance(1);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(GfskRadioTest, ATuneDuringAPreambleWaitsForTheAbort) {
+  start_gfsk_rx(F868_CH1, 250000);
+  radio.on_preamble(platform.now_us());
+  radio.rx_on(F868_CH3, false);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  platform.advance(250000);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{F868_CH3});
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(GfskRadioTest, AForcedRetuneDuringAPreambleAbortsItAndNoLaterTimeoutFires) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx();
+  radio.on_preamble(platform.now_us());
+  drain();
+  radio.rx_on(F868_CH3, true);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).code, static_cast<uint8_t>(RxAbortReason::FORCED_RETUNE));
+  platform.advance(2000000);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(GfskRadioTest, AnIdleDuringAPreambleDropsItWithoutAnEvent) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx();
+  radio.on_preamble(platform.now_us());
+  drain();
+  radio.idle();
+  platform.advance(2000000);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+}
+
+TEST_F(GfskRadioTest, APreambleWhileReceivingOrNotListeningIsIgnored) {
+  mask = ALL_EVENTS;
+  configure_gfsk();
+  radio.on_preamble(platform.now_us());  // idle
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  radio.rx_on(F868_CH2, false);
+  radio.on_preamble(platform.now_us());
+  drain();
+  radio.on_preamble(platform.now_us());  // a second one for the same frame
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(GfskRadioTest, AFrameEndDeliversTheBytesWithCrcNotCheckedAndCountsItReceived) {
+  start_gfsk_rx();
+  radio.on_preamble(platform.now_us());
+  sync_seen();
+  radio.on_frame_end(gfsk_frame());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX)});
+  const auto rx = fields<codec::Rx>(events[0]);
+  EXPECT_EQ(rx.crc, static_cast<uint8_t>(::bridle::CrcState::NOT_CHECKED));
+  EXPECT_EQ(rx.payload_len, IO868_RX_LEN);
+  EXPECT_EQ(rx.rssi_dbm, -72);
+  EXPECT_EQ(stats.rx_ok, 1U);
+  EXPECT_EQ(stats.rx_crc_err, 0U);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  platform.advance(2000000);
+  EXPECT_TRUE(drain().empty());  // neither timer survives the frame
+}
+
+TEST_F(GfskRadioTest, ATxDuringAPreambleAbortsItForTheTxAndNoSyncTimeoutFiresLater) {
+  mask = ALL_EVENTS;
+  start_gfsk_rx();
+  radio.on_preamble(platform.now_us());
+  drain();
+  codec::Tx tx = make_tx();
+  tx.freq_hz = F868_CH2;
+  radio.tx(1, tx);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).code, static_cast<uint8_t>(RxAbortReason::ABORTED_FOR_TX));
+  radio.on_tx_frame_done(100, 900);
+  drain();
+  platform.advance(2000000);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(GfskRadioTest, ATxWithoutAPreambleUsesTheStandardPreambleAndOneWithAPreambleKeepsIt) {
+  configure_gfsk();
+  codec::Tx tx = make_tx();
+  tx.freq_hz = F868_CH2;
+  radio.tx(1, tx);
+  ASSERT_EQ(chip.transmissions_.size(), 1U);
+  EXPECT_EQ(chip.transmissions_[0].request.preamble_bytes, ::bridle::profile_gfsk_raw::STANDARD_PREAMBLE_BYTES);
+  radio.on_tx_frame_done(100, 900);
+  tx.preamble_bytes = 1024;
+  radio.tx(2, tx);
+  ASSERT_EQ(chip.transmissions_.size(), 2U);
+  EXPECT_EQ(chip.transmissions_[1].request.preamble_bytes, 1024);
+}
+
+TEST_F(GfskRadioTest, A802154TxKeepsItsPreambleBytesAtZero) {
+  configure();
+  radio.tx(1, make_tx());
+  ASSERT_EQ(chip.transmissions_.size(), 1U);
+  EXPECT_EQ(chip.transmissions_[0].request.preamble_bytes, 0);
+}
+
+TEST_F(GfskRadioTest, TheScanStaysOnTheFrequencyOfAPreambleUntilItsEnd) {
+  configure_gfsk(250000);
+  codec::RxScan scan;
+  const uint32_t freqs[3] = {F868_CH1, F868_CH2, F868_CH3};
+  std::vector<uint8_t> bytes;
+  for (uint32_t f : freqs) {
+    for (int i = 0; i < 4; i++)
+      bytes.push_back(static_cast<uint8_t>(f >> (8 * i)));
+  }
+  scan.dwell_us = 2700;
+  scan.hold_us = 0;
+  scan.num_freqs = 3;
+  scan.freqs = bytes.data();
+  radio.rx_scan(scan);
+  ASSERT_EQ(chip.receive_freqs_, std::vector<uint32_t>{F868_CH1});
+  radio.on_preamble(platform.now_us());
+  platform.advance(100000);  // dwells pass; a preamble is arriving, so the scan does not hop
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{F868_CH1});
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING);
+  platform.advance(150000);  // the sync timeout aborts it and the scan resumes
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+  platform.advance(10000);
+  EXPECT_GT(chip.receive_freqs_.size(), 1U);
+}
+
+}  // namespace

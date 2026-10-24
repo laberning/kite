@@ -1,0 +1,39 @@
+#pragma once
+
+/// @file link_hal.h
+/// @brief A host link as a non-blocking byte stream: the UART and the USB CDC-ACM port both are one.
+/// @ingroup kite_hal
+
+#include <cstddef>
+#include <cstdint>
+
+namespace kite::hal {
+
+/// @brief A reliable, in-order byte stream to the host (spec §2.1).
+///
+/// Both calls return at once. The core never waits on a link, because the checks that stop the
+/// host from reading (spec §11 C10, C16) must not stall the firmware.
+class LinkHal {
+ public:
+  virtual ~LinkHal() = default;
+
+  /// Copies the bytes buffered so far into @p buffer, at most @p capacity. @return how many; 0 when none.
+  virtual size_t read(uint8_t *buffer, size_t capacity) = 0;
+
+  /// Accepts up to @p length bytes for sending. @return how many it took, possibly fewer or 0
+  /// when the host is not draining; the caller offers the rest again later.
+  virtual size_t write(const uint8_t *data, size_t length) = 0;
+
+  /// True once each time a host has just opened the link, for links that can tell (a USB port knows
+  /// when a terminal opens it). The core then offers a host that has not spoken yet the boot `ready`
+  /// again, because one written before the host was listening is lost without a trace. The default
+  /// never reports it: a UART has no such moment.
+  virtual bool take_opened() { return false; }
+
+  /// True when every byte write() took has left the link: the transmitter holds nothing. A reboot waits
+  /// for it so the reply of the command that caused it is on the wire, not only in a DMA buffer or a
+  /// USB FIFO. The default is true, for a link whose write() hands the bytes over finally.
+  [[nodiscard]] virtual bool tx_idle() const { return true; }
+};
+
+}  // namespace kite::hal
