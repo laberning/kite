@@ -138,4 +138,15 @@ int8_t SimAir::energy_dbm(uint32_t freq_hz, uint64_t at_us) const {
   return level;
 }
 
+int8_t SimAir::peak_energy_dbm(uint32_t freq_hz, uint64_t from_us, uint64_t to_us) const {
+  if (to_us <= from_us)
+    return energy_dbm(freq_hz, from_us);
+  int8_t level = NOISE_FLOOR_DBM;
+  for (const Frame &f : frames_) {
+    if (f.freq_hz == freq_hz && f.start_us < to_us && from_us < f.end_us)
+      level = std::max(level, f.level_dbm);
+  }
+  return level;
+}
+
 }  // namespace kite::sim

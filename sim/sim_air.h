@@ -103,6 +103,11 @@ class SimAir {
   /// The energy on @p freq_hz at @p at_us, in dBm: the loudest frame occupying it, or NOISE_FLOOR_DBM.
   [[nodiscard]] int8_t energy_dbm(uint32_t freq_hz, uint64_t at_us) const;
 
+  /// The peak energy on @p freq_hz over the window [@p from_us, @p to_us), in dBm: the loudest frame that
+  /// occupies the channel at any instant of it, or NOISE_FLOOR_DBM. An empty window is the instant
+  /// @p from_us (as energy_dbm()). It is what an energy detect that keeps the peak over its periods reads.
+  [[nodiscard]] int8_t peak_energy_dbm(uint32_t freq_hz, uint64_t from_us, uint64_t to_us) const;
+
   /// Every frame occupying @p freq_hz at @p at_us (started, not yet ended), oldest first: what a radio
   /// that tunes in part-way through a frame hears of it.
   [[nodiscard]] std::vector<Frame> frames_on(uint32_t freq_hz, uint64_t at_us) const;

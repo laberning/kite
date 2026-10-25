@@ -41,10 +41,13 @@ namespace kite::ports::nrf52840 {
 /// at that instant, and is where the core issues the next strobe slot.
 ///
 /// **Clear-channel check.** A receiver is brought up on the transmit frequency by a timer compare,
-/// an RSSI sample is started by a second compare once it has settled, and the `RSSIEND` interrupt
+/// an energy detect is started by a second compare once it has settled, and the `EDEND` interrupt
 /// compares the level with the threshold: busy reports `on_tx_busy`, clear disables the receiver
-/// and lets the transmit chain run. This is software over RSSI because the radio's ED-mode CCA
-/// takes its threshold in units this port cannot check, while the RSSI register is plain dBm.
+/// and lets the transmit chain run. The detect runs `EDCNT + 1` periods of 128 µs (768 µs) and
+/// `EDSAMPLE` is the peak over them, so a foreign frame anywhere in the window makes the channel busy,
+/// where a single RSSI sample would miss one that ends before it. The level is converted to dBm by the
+/// model's `ed_dbm()`, and the comparison with the threshold is done in software, not by the radio's
+/// own CCA mode, which takes its threshold in raw counts.
 ///
 /// **Clock.** begin() starts the HFXO and waits for it; poll() restarts it if TinyUSB stopped it.
 ///
@@ -57,7 +60,7 @@ class Radio802154 final : public hal::RadioHal {
  public:
   /// The `radio_fault` code for a transmission that did not start when it should have.
   static constexpr uint16_t FAULT_TX_DID_NOT_START = 1;
-  /// The `radio_fault` code for a clear-channel check whose RSSI sample was taken while the radio was not
+  /// The `radio_fault` code for a clear-channel check whose energy detect ended while the radio was not
   /// receiving: no measurement was made, and an unmeasured channel is not a clear one.
   static constexpr uint16_t FAULT_CCA_NOT_MEASURED = 2;
 
@@ -127,7 +130,7 @@ class Radio802154 final : public hal::RadioHal {
   void on_receive_end_();
   /// A frame was sent: reports it to the core and sets up what follows.
   void on_transmit_end_();
-  /// The clear-channel check's RSSI sample is ready.
+  /// The clear-channel check's energy detect is done.
   void on_cca_sample_();
 
   hal::PlatformHal &clock_;           ///< The `t_us` clock.

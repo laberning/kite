@@ -60,8 +60,16 @@ usbipd attach --wsl --auto-attach --busid <BUSID>  # keeps the board attached ac
 
 `--auto-attach` matters because `make upload` resets the board into the bootloader, which
 re-enumerates the USB device; a plain `usbipd attach --wsl --busid <BUSID>` drops at that point.
-With the board attached, `/dev/ttyACM0` exists in WSL2 and `make upload BOARD=<env>` (which repeats a failed attempt; the pinless reset into the bootloader is
-not reliable) and `make logs BOARD=<env>` work as on Linux; with two boards attached, name the
+
+usbipd shares a device per USB identity, and the bootloader is another identity than the application (on
+the ItsyBitsy `239a:0051` or `239a:0052` against `239a:8051`, on the XIAO `2886:0045` against `2886:8045`).
+Bind each identity once: with the board in its bootloader (after a failed upload, or a double-tap of
+reset), `usbipd list` shows it as "Not shared"; run `usbipd bind --busid <BUSID>` again then. Until the
+bootloader is shared, Windows keeps it (Explorer opens its UF2 drive) and an upload waits for a port that
+never reaches WSL2.
+With the board attached, `/dev/ttyACM0` exists in WSL2 and `make upload BOARD=<env>` (it waits for the bootloader's own port after the reset, which usbipd
+attaches only after 5 to 10 s, resets the board again when the bootloader gave up first, and repeats a failed
+attempt) and `make logs BOARD=<env>` work as on Linux; with two boards attached, name the
 port: `PLATFORMIO_UPLOAD_PORT=/dev/serial/by-id/… make upload BOARD=<env>`. Two Linux-side requirements remain: PlatformIO's udev
 rules (`99-platformio-udev.rules`, see the
 [PlatformIO udev guide](https://docs.platformio.org/en/latest/core/installation/udev-rules.html))

@@ -42,22 +42,22 @@ constexpr uint32_t RX_SHORTS = SHORT_READY_START | SHORT_END_START | SHORT_ADDRE
 constexpr uint32_t TX_SHORTS = SHORT_READY_START | SHORT_PHYEND_DISABLE;
 /// A main frame with `then_rx`: as TX_SHORTS, then the receiver comes back on the same frequency.
 constexpr uint32_t TX_THEN_RX_SHORTS = TX_SHORTS | SHORT_DISABLED_RXEN;
-/// The receiver of a clear-channel check: it only has to be on, to measure.
-constexpr uint32_t CCA_SHORTS = SHORT_READY_START;
+/// The receiver of a clear-channel check: it only has to be on, to measure. READY does not start
+/// receiving: the energy detect needs a ramped-up receiver, not a frame.
+constexpr uint32_t CCA_SHORTS = 0;
 
 /// Bits of `INTENSET`/`INTENCLR` the radio's handler serves all the time.
 constexpr uint32_t INTERRUPTS =
     RADIO_INTENSET_FRAMESTART_Msk | RADIO_INTENSET_END_Msk | RADIO_INTENSET_PHYEND_Msk | RADIO_INTENSET_DISABLED_Msk;
-/// The RSSI-sample interrupt, on only during a clear-channel check (every received frame also
-/// starts a sample, whose end nobody needs to hear about).
-constexpr uint32_t CCA_INTERRUPT = RADIO_INTENSET_RSSIEND_Msk;
+/// The energy-detect interrupt, on only during a clear-channel check.
+constexpr uint32_t CCA_INTERRUPT = RADIO_INTENSET_EDEND_Msk;
 
 /// The PPI channels that stay enabled: the SFD and PHYEND timestamp captures.
 constexpr uint32_t PPI_CHANNELS_ALWAYS_ON = (1UL << PpiChannel::SYNC) | (1UL << PpiChannel::PHY_END);
 /// The PPI channel of a timed transmission: the timer compare starts the transmitter.
 constexpr uint32_t PPI_TX_CHAIN = 1UL << PpiChannel::TX_START;
-/// The PPI channels of a clear-channel check: the timer compares start the receiver and the RSSI sample.
-constexpr uint32_t PPI_CCA_CHAIN = (1UL << PpiChannel::CCA_RXEN) | (1UL << PpiChannel::CCA_RSSI);
+/// The PPI channels of a clear-channel check: the timer compares start the receiver and the energy detect.
+constexpr uint32_t PPI_CCA_CHAIN = (1UL << PpiChannel::CCA_RXEN) | (1UL << PpiChannel::CCA_ED);
 
 /// `PCNF0`: an 8-bit length field (the PHR), the 32-bit-zero preamble of 802.15.4, and the length
 /// counting the FCS (spec §4 profile table; Nordic's 802.15.4 driver uses the same).
@@ -126,6 +126,7 @@ void clear_events() {
   RADIO->EVENTS_DISABLED = 0;
   RADIO->EVENTS_FRAMESTART = 0;
   RADIO->EVENTS_RSSIEND = 0;
+  RADIO->EVENTS_EDEND = 0;
 }
 
 /// True when the high-frequency crystal oscillator is the running clock source, which the radio needs.
@@ -169,7 +170,7 @@ void Radio802154::begin() {
   // The timed starts.
   connect(PpiChannel::TX_START, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_TXEN);
   connect(PpiChannel::CCA_RXEN, TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN], RADIO->TASKS_RXEN);
-  connect(PpiChannel::CCA_RSSI, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_RSSISTART);
+  connect(PpiChannel::CCA_ED, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_EDSTART);
   NRF_PPI->CHENCLR = PPI_TX_CHAIN | PPI_CCA_CHAIN;
   NRF_PPI->CHENSET = PPI_CHANNELS_ALWAYS_ON;
 
@@ -313,11 +314,12 @@ void Radio802154::transmit(const hal::TxRequest &request) {
     tx_start_us_ = plan.start_us;
     tx_txen_us_ = plan.txen_us;
     tx_deadline_us_ = plan.start_us + ieee::tx_airtime_us(request.len) + TX_GUARD_US;
-    // The receiver comes up at rxen_us (RXEN through PPI), the sample starts at rssi_us, and the
-    // RSSIEND interrupt decides.
+    // The receiver comes up at rxen_us (RXEN through PPI), the energy detect starts at ed_us and runs
+    // ED_WINDOW_US, and the EDEND interrupt decides.
     RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
+    RADIO->EDCNT = model::ED_COUNT_REGISTER;
     TIMER->CC[ClockChannel::CCA_RXEN] = plan.rxen_us;
-    TIMER->CC[ClockChannel::TX_START] = plan.rssi_us;
+    TIMER->CC[ClockChannel::TX_START] = plan.ed_us;
     TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN] = 0;
     TIMER->EVENTS_COMPARE[ClockChannel::TX_START] = 0;
     RADIO->SHORTS = 0;
@@ -379,7 +381,8 @@ void Radio802154::on_cca_sample_() {
     events_->on_radio_fault(index_, FAULT_CCA_NOT_MEASURED);
     return;
   }
-  const int8_t level_dbm = model::rssi_dbm(static_cast<uint8_t>(RADIO->RSSISAMPLE));
+  // EDSAMPLE is the peak over the window's periods, so a frame anywhere in it counts.
+  const int8_t level_dbm = model::ed_dbm(static_cast<uint8_t>(RADIO->EDSAMPLE));
   if (level_dbm >= cca_threshold_dbm_) {
     // Busy: nothing is sent, and the radio is left idle for the core to turn to receiving if asked.
     mode_ = Mode::IDLE;
@@ -474,8 +477,10 @@ void Radio802154::handle_interrupt_() {
     if (mode_ == Mode::TX)
       on_transmit_end_();
   }
-  if (RADIO->EVENTS_RSSIEND != 0) {
-    RADIO->EVENTS_RSSIEND = 0;
+  if (RADIO->EVENTS_RSSIEND != 0)
+    RADIO->EVENTS_RSSIEND = 0;  // the sample every received frame starts: nobody waits for it
+  if (RADIO->EVENTS_EDEND != 0) {
+    RADIO->EVENTS_EDEND = 0;
     if (mode_ == Mode::CCA)
       on_cca_sample_();
   }

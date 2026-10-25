@@ -25,7 +25,8 @@ static constexpr int SIM_PATH_LOSS_DB = 40;
 /// A derived radio supplies the model (its descriptor and timing), what it hears (the
 /// SimAir::Receiver callbacks) and the frame it puts on the air (begin_tx_()). The base runs the rest
 /// the same for both: after receive() the radio listens once its start-up has passed; transmit()
-/// ends any reception, optionally checks the channel (a frame at or above the threshold means
+/// ends any reception, optionally checks the channel (a frame at or above the threshold during the
+/// radio's measuring window, or at the reading's instant when it has none, means
 /// `on_tx_busy` and nothing sent), puts the frame on the air at its start (at once when that has
 /// passed) and afterwards reports `on_tx_frame_done`, listening again with `then_rx` after the
 /// radio's turnaround, or idling.
@@ -37,7 +38,8 @@ class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
   struct Timing {
     uint32_t rx_start_us;      ///< From receive() to listening.
     uint32_t rx_after_tx_us;   ///< From the end of a frame sent with `then_rx` to listening.
-    uint32_t cca_settle_us;    ///< From transmit() to the channel check's reading, at the earliest.
+    uint32_t cca_settle_us;    ///< From transmit() to the start of the channel check's window, at the earliest.
+    uint32_t cca_window_us;    ///< How long the check measures; it reads the peak over it. 0: one instant.
     uint32_t cca_to_start_us;  ///< From a clear reading to the first preamble bit on air, at the earliest.
   };
 

@@ -141,8 +141,8 @@ TEST(Nrf52840Model, PlanCcaPutsTheStartWhereAskedWhenThereIsLead) {
   EXPECT_EQ(plan.start_us, 20000u);
   EXPECT_EQ(plan.start_us - plan.rxen_us, CCA_LEAD_US);
   // The order of the chain: receiver, ready, settle, sample, decision, ramp-up, on air.
-  EXPECT_EQ(plan.rssi_us, plan.rxen_us + RAMP_UP_US + RSSI_SETTLE_US);
-  EXPECT_EQ(plan.txen_us, plan.rssi_us + CCA_DECISION_US);
+  EXPECT_EQ(plan.ed_us, plan.rxen_us + RAMP_UP_US + ED_SETTLE_US);
+  EXPECT_EQ(plan.txen_us, plan.ed_us + ED_WINDOW_US + CCA_DECISION_US);
   EXPECT_EQ(plan.start_us, plan.txen_us + RAMP_UP_US);
 }
 
@@ -153,6 +153,29 @@ TEST(Nrf52840Model, PlanCcaMovesAStartThatLeavesNoRoomForTheCheck) {
   EXPECT_EQ(plan.start_us, now + MIN_ARM_US + RADIO_DISABLE_US + CCA_LEAD_US);
   EXPECT_GT(plan.start_us, now + radio_info().tx_lead_us());
   EXPECT_LE(plan.start_us - now, 1000u);  // spec §5: the start latency bound, check included
+}
+
+TEST(Nrf52840Model, TheEnergyDetectIsSixPeriodsAndFitsTheStartBound) {
+  EXPECT_EQ(ED_WINDOW_US, 768u);
+  EXPECT_EQ(CCA_LEAD_US, 918u);
+  EXPECT_LE(CCA_LEAD_US, bridle::profile_ieee802154_oqpsk_250k::TX_START_CCA_US);
+  // Longer than the gap between two 352 us frames of a 1000 us train, so every phase overlaps a frame.
+  EXPECT_GT(ED_WINDOW_US, 1000u - 352u);
+}
+
+TEST(Nrf52840Model, PlanCcaPutsTheDetectBetweenRampUpAndTheDecision) {
+  const CcaPlan plan = plan_cca(20000, 10000);
+  EXPECT_EQ(plan.ed_us - plan.rxen_us, RAMP_UP_US + ED_SETTLE_US);
+  EXPECT_EQ(plan.txen_us - plan.ed_us, ED_WINDOW_US + CCA_DECISION_US);
+  EXPECT_EQ(plan.start_us - plan.rxen_us, 918u);
+}
+
+TEST(Nrf52840Model, EnergyDetectLevelIsOneDbPerCountAboveTheOffset) {
+  EXPECT_EQ(ed_dbm(0), -92);
+  EXPECT_EQ(ed_dbm(17), -75);  // the 2.4 GHz host's default threshold
+  EXPECT_EQ(ed_dbm(22), -70);
+  EXPECT_EQ(ed_dbm(219), 127);   // -92 + 219 = 127, the int8_t maximum
+  EXPECT_EQ(ed_dbm(0xFF), 127);  // saturates
 }
 
 TEST(Nrf52840Model, RssiRegisterHoldsTheNegativeDbm) {

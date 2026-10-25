@@ -70,7 +70,7 @@ static constexpr uint32_t TX_START = 0;  ///< `TIMER3.COMPARE[TX_START]` -> `RAD
 static constexpr uint32_t SYNC = 1;      ///< `RADIO.ADDRESS` -> `TIMER3.CAPTURE[SYNC]`; always on.
 static constexpr uint32_t PHY_END = 2;   ///< `RADIO.PHYEND` -> `TIMER3.CAPTURE[PHY_END]`; always on.
 static constexpr uint32_t CCA_RXEN = 3;  ///< `TIMER3.COMPARE[CCA_RXEN]` -> `RADIO.RXEN`.
-static constexpr uint32_t CCA_RSSI = 4;  ///< `TIMER3.COMPARE[TX_START]` -> `RADIO.RSSISTART`.
+static constexpr uint32_t CCA_ED = 4;    ///< `TIMER3.COMPARE[TX_START]` -> `RADIO.EDSTART`.
 static constexpr uint32_t DIO1 =
     5;  ///< `GPIOTE.EVENTS_IN[DIO1_GPIOTE_CHANNEL]` -> `TIMER3.CAPTURE[ClockChannel::DIO1]`.
 }  // namespace PpiChannel

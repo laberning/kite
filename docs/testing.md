@@ -236,6 +236,22 @@ io2g4.py execute --port /dev/ttyACM0 --dst 516B10 --open --key-file key.txt    #
 io2g4.py respond --port /dev/ttyACM0 --node 516B10 --key-file key.txt          # a stand-in device on a second board
 ```
 
+**The 2.4 GHz clear-channel check against a foreign train.** The check is an energy detect over 768 µs
+(`EDCNT` 5, six periods of 128 µs, `EDSAMPLE` the peak), longer than the 648 µs gap between the frames of a
+1 ms train of 352 µs frames, so it must find any phase of such a train busy. The wake strobe is such a train
+(510 frames of 3 bytes, 1000 µs apart). One board repeats the strobe for about a minute; the other sends twenty
+times behind the check, a pause apart, so it meets the train at many phases:
+
+```bash
+scripts/bench.py send --port /dev/ttyACM1 --strobe --repeat 100                          # the foreign train
+scripts/bench.py send --port /dev/ttyACM0 --cca-threshold -75 --repeat 20 --pause-ms 300  # the check, meanwhile
+```
+
+The second command must end with `0 tx_done, 20 channel_busy of 20`, each `channel_busy` with a level at or above
+the threshold. With the first board silent, the same command must end with `20 tx_done`. The detect's raw level
+converts to dBm at one dB per count above −92 dBm (`ed_dbm()` in `src/models/nrf52840_802154.h`); C15 checks
+that the level it reports is plausible for its carrier.
+
 `poll` prints `REPLY` with the device's answer and the time from the end of the request to the start of the
 answer, `CHALLENGE` when the device wants authentication (it then sends nothing more), or `NO REPLY`.
 `execute` prints `DONE`, `NO CHALLENGE` (the device did not accept the request), `NO CONFIRMATION` (the key is

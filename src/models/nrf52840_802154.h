@@ -66,15 +66,35 @@ static constexpr uint32_t RADIO_DISABLE_US = 20;
 /// after the receiver started listening is missed.
 static constexpr uint32_t RX_SYNC_LEAD_US = 128;
 
-/// How long the receiver needs after RXEN before the RSSI it reads is valid, in µs: the RSSI
-/// filter has to settle on the new frequency. Product specification, RADIO "RSSI" and the RX
-/// ramp-up timing; the bench check C15 confirms a clear-channel check at a known level.
-static constexpr uint32_t RSSI_SETTLE_US = 30;
+/// How long the receiver needs after RXEN before the energy detect starts, in µs: the receive chain has
+/// to settle on the new frequency before the first 128 µs period is a measurement of that channel.
+/// Product specification, RADIO "Energy detection" and the RX ramp-up timing; the bench check C15
+/// confirms a clear-channel check at a known level.
+static constexpr uint32_t ED_SETTLE_US = 30;
 
-/// From the RSSI sample being started to the TXEN of the transmission it clears, in µs: the sample
-/// itself, the interrupt that reads it, and the RX -> disabled transition the radio needs before
-/// TXEN is accepted. Generous on purpose: if it is too short the transmission starts late (see
-/// plan_cca()), if it is too long only the clear-channel check starts earlier.
+/// One period of the energy detect, in µs: 8 symbols of 16 µs (product specification, RADIO "Energy
+/// detection").
+static constexpr uint32_t ED_PERIOD_US = 128;
+
+/// The gap between two frames of the foreign train the window is sized for (352 µs frames every 1000 µs),
+/// in µs.
+static constexpr uint32_t FOREIGN_TRAIN_GAP_US = 1000 - 352;
+
+/// The value for register `EDCNT` of a clear-channel check. The radio runs `EDCNT + 1` periods
+/// back to back and `EDSAMPLE` holds the peak over them (product specification, RADIO "Energy
+/// detection": a loop count of N periods is `EDCNT` = N - 1). 5 is six periods.
+static constexpr uint32_t ED_COUNT_REGISTER = 5;
+
+/// How long the energy detect of a clear-channel check measures, in µs: `EDCNT + 1` periods, 768 µs.
+/// It is longer than the 648 µs gap between two frames of a foreign train of 352 µs frames every
+/// 1000 µs, so a window that starts at any phase of such a train overlaps a frame; five periods
+/// (640 µs) would not.
+static constexpr uint32_t ED_WINDOW_US = (ED_COUNT_REGISTER + 1) * ED_PERIOD_US;
+
+/// From the end of the energy detect to the TXEN of the transmission it clears, in µs: the `EDEND`
+/// interrupt that reads the sample, and the RX -> disabled transition the radio needs before TXEN is
+/// accepted. Generous on purpose: if it is too short the transmission starts late (see plan_cca()), if
+/// it is too long only the clear-channel check starts earlier.
 static constexpr uint32_t CCA_DECISION_US = 40;
 
 /// The moments of one timed transmission, on the `t_us` clock.
@@ -89,23 +109,25 @@ struct TxPlan {
 TxPlan plan_tx(uint32_t start_us, uint32_t now_us);
 
 /// The moments of a transmission preceded by a clear-channel check, on the `t_us` clock. The check
-/// is an RSSI sample in receive mode on the transmit frequency, then the transmission as in TxPlan.
+/// is an energy detect in receive mode on the transmit frequency, then the transmission as in TxPlan.
 struct CcaPlan {
   uint32_t rxen_us{0};   ///< When RXEN fires: the receiver starts on the transmit frequency.
-  uint32_t rssi_us{0};   ///< When the RSSI sample is started: `RSSI_SETTLE_US` after the receiver is ready.
-  uint32_t txen_us{0};   ///< When TXEN fires, if the channel is clear.
+  uint32_t ed_us{0};     ///< When the energy detect starts: `ED_SETTLE_US` after the receiver is ready.
+  uint32_t txen_us{0};   ///< When TXEN fires, if the channel is clear: the detect's end plus `CCA_DECISION_US`.
   uint32_t start_us{0};  ///< When the first preamble bit goes on air, if the channel is clear.
 };
 
-/// The time a clear-channel check needs ahead of the start, in µs: receiver ramp-up, RSSI
-/// settling, the decision, and the transmitter ramp-up.
-static constexpr uint32_t CCA_LEAD_US = RAMP_UP_US + RSSI_SETTLE_US + CCA_DECISION_US + RAMP_UP_US;
+/// The time a clear-channel check needs ahead of the start, in µs: receiver ramp-up, settling, the
+/// energy detect window, the decision, and the transmitter ramp-up: 40 + 30 + 768 + 40 + 40 = 918.
+static constexpr uint32_t CCA_LEAD_US = RAMP_UP_US + ED_SETTLE_US + ED_WINDOW_US + CCA_DECISION_US + RAMP_UP_US;
 
 // The model keeps the bounds the spec states for the 802.15.4 profile (spec §4 profile table).
 static_assert(RAMP_UP_US <= bridle::profile_ieee802154_oqpsk_250k::RX_START_US, "rx_on listens later than the bound");
 static_assert(RAMP_UP_US <= bridle::profile_ieee802154_oqpsk_250k::TX_START_US, "tx starts later than the bound");
 static_assert(CCA_LEAD_US <= bridle::profile_ieee802154_oqpsk_250k::TX_START_CCA_US,
               "tx with cca starts later than the bound");
+static_assert(ED_WINDOW_US > FOREIGN_TRAIN_GAP_US,
+              "the energy detect must outlast the gap of a 1 ms train of 352 us frames");
 
 /// Plans a clear-channel check and the transmission after it, for a start at @p start_us read at
 /// @p now_us. The check begins CCA_LEAD_US before the start; when that is already too close, it
@@ -149,6 +171,22 @@ static constexpr uint8_t RSSISAMPLE_MASK = 0x7F;
 /// magnitude, so the strength is its negative (0 .. -127 dBm, 1 dB steps).
 constexpr int8_t rssi_dbm(uint8_t rssisample) {
   return static_cast<int8_t>(-static_cast<int>(rssisample & RSSISAMPLE_MASK));
+}
+
+// === Energy detect (register EDSAMPLE) ===
+
+/// The offset of the energy detect's conversion to dBm: the level of `EDSAMPLE` 0, in dBm (`ED_RSSIOFFS`,
+/// product specification, electrical specification of the RADIO).
+static constexpr int ED_RSSIOFFS_DBM = -92;
+
+/// The signal strength in dBm for a value of register `EDSAMPLE` (`EDLVL`, bits 7..0): one dB per count above
+/// `ED_RSSIOFFS`, saturating at the range of an int8_t. The RADIO chapter's equation multiplies by
+/// `ED_RSSISCALE` (4); that factor maps a sample to the IEEE 802.15.4 energy scale of 0..255, not to dB. Nordic's
+/// erratum for revision 1 corrects the chapter, and Nordic's 802.15.4 driver converts the same way; on the bench the
+/// -63 dBm carrier of check C15 (an estimate from the path loss) read 22 counts, -70 dBm.
+constexpr int8_t ed_dbm(uint8_t edlvl) {
+  const int dbm = ED_RSSIOFFS_DBM + edlvl;
+  return static_cast<int8_t>(dbm > INT8_MAX ? INT8_MAX : dbm);
 }
 
 // === TX power (register TXPOWER) ===

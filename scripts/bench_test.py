@@ -86,6 +86,54 @@ class AgainstAFakeCoprocessor(unittest.TestCase):
         self.assertIn(" tx_done ", out)
         self.assertEqual([psdu for _, _, psdu, _ in world.dut.air_log], [bytes.fromhex("0102030405")])
 
+    def test_send_behind_the_clear_channel_check_sends_the_threshold(self):
+        sent = []
+        from bridle.testing import fake_world
+
+        world = fake_world.World()
+        original = world.dut.handle
+
+        def recording(msg, seq, f):
+            if msg == "tx":
+                sent.append(dict(f))
+            original(msg, seq, f)
+        world.dut.handle = recording
+        with mock.patch.object(bench, "open_peer", return_value=bench.conformance.Peer(world.dut)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench.main(["bench.py", "send", "--cca-threshold", "-75", "--port", "unused"])
+        self.assertEqual(sent[0]["cca_threshold_dbm"], -75)
+
+    def test_send_without_a_threshold_does_no_check(self):
+        _, _, world = self._run("send", "--payload", "0102030405")
+        self.assertEqual(len(world.dut.air_log), 1)
+
+    def test_send_repeat_sends_n_times_without_booting_again_and_counts(self):
+        code, out, world = self._run("send", "--payload", "0102030405", "--repeat", "3")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(world.dut.air_log), 3)
+        self.assertIn("3 tx_done, 0 channel_busy of 3", out)
+
+    def test_send_repeat_counts_a_busy_channel_instead_of_stopping(self):
+        from bridle.testing import fake_world
+
+        world = fake_world.World()
+        original = world.dut.handle
+
+        def busy_first(msg, seq, f):
+            if msg == "tx" and not busy_first.done:
+                busy_first.done = True
+                world.dut.emit("error", {"cmd_seq": seq, "code": "channel_busy", "detail": (-40) & 0xFFFF})
+                return
+            original(msg, seq, f)
+        busy_first.done = False
+        world.dut.handle = busy_first
+        out = io.StringIO()
+        with mock.patch.object(bench, "open_peer", return_value=bench.conformance.Peer(world.dut)):
+            with contextlib.redirect_stdout(out):
+                code = bench.main(["bench.py", "send", "--cca-threshold", "-75", "--repeat", "2", "--port", "unused"])
+        self.assertEqual(code, 0)
+        self.assertIn("1 tx_done, 1 channel_busy of 2", out.getvalue())
+
     def test_send_strobe_transmits_the_spec_strobe(self):
         _, out, world = self._run("send", "--strobe")
         self.assertEqual(len(world.dut.air_log), 511)  # 510 strobe frames and the main frame

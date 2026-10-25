@@ -81,10 +81,10 @@ void SimRadioBase::transmit(const hal::TxRequest &request) {
     schedule_start_(tx);
     return;
   }
-  // The check reads the channel once the receiver has settled, and not before the ramp-up that ends
-  // at the frame's start.
-  const uint64_t at = std::max(clock_.now_us() + timing_.cca_settle_us,
-                               tx->start_us - std::min<uint64_t>(tx->start_us, info_.ramp_up_us));
+  // The check's window starts once the receiver has settled; it ends (and the check reads) not before
+  // the turnaround that ends at the frame's start.
+  const uint64_t at = std::max(clock_.now_us() + timing_.cca_settle_us + timing_.cca_window_us,
+                               tx->start_us - std::min<uint64_t>(tx->start_us, timing_.cca_to_start_us));
   cca_event_ = clock_.at(at, [this, tx] {
     cca_event_ = 0;
     check_channel_(tx);
@@ -99,7 +99,9 @@ void SimRadioBase::schedule_start_(const std::shared_ptr<const PendingTx> &tx) {
 }
 
 void SimRadioBase::check_channel_(const std::shared_ptr<PendingTx> &tx) {
-  const int8_t energy = air_.energy_dbm(tx->request.freq_hz, clock_.now_us());
+  const uint64_t now = clock_.now_us();
+  const int8_t energy =
+      air_.peak_energy_dbm(tx->request.freq_hz, now - std::min<uint64_t>(now, timing_.cca_window_us), now);
   if (energy >= tx->request.cca_threshold_dbm) {
     mode_ = Mode::IDLE;
     events_->on_tx_busy(index_, energy);

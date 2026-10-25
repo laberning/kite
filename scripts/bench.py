@@ -11,10 +11,15 @@ frame or the strobe, and keep the conversation as a trace (spec §12.1) that `br
         vector's dwell and hold, or the ones given) and every event says which channel it came from: that
         shows which channel a remote's EXECUTE uses.
     scripts/bench.py send --port /dev/ttyACM0 (--payload HEX | --strobe) [--freq HZ] [--sfd 0x56]
-                           [--log] [--trace FILE]
-        Boot and set up Kite, then transmit once: the payload as one frame, or the wake strobe of vector
+                           [--cca-threshold DBM] [--repeat N [--pause-ms MS]] [--log] [--trace FILE]
+        Boot and set up Kite, then transmit: the payload as one frame, or the wake strobe of vector
         `tx_io_wake_strobe`. Print its `tx_done`. Compare what Kite says with what a second receiver heard:
-        the SFD, the FCS, the payload, the counters and the timing.
+        the SFD, the FCS, the payload, the counters and the timing. With `--cca-threshold` the
+        transmission goes behind the clear-channel check at that level (dBm): a busy channel prints
+        the `channel_busy` error with the measured level and no `tx_done`. `--repeat N` sends N times
+        without booting again, `--pause-ms` apart, and ends with a count of `tx_done` and `channel_busy`:
+        one board repeating the strobe is a foreign train that lasts, the other repeating behind the check
+        meets it at many phases.
 
 `--exec CMD...` replaces `--port`: a program that speaks Bridle on its stdin and stdout.
 The commands and the framing are the Bridle package's, never written again here; the io-aware
@@ -141,15 +146,30 @@ def listen(peer: conformance.Peer, radio: dict, args: argparse.Namespace) -> Non
 def send(peer: conformance.Peer, radio: dict, args: argparse.Namespace) -> None:
     set_up(peer, radio, args.sfd, args.freq, listen=False, log=args.log)
     fields = {"radio": radio["radio"], "freq_hz": args.freq, "then_rx": False, "payload": args.payload or EXAMPLE_PAYLOAD}
+    if args.cca_threshold is not None:
+        fields["cca_threshold_dbm"] = args.cca_threshold
     if args.strobe:
         strobe = conformance._vector("tx_io_wake_strobe")
         fields.update({"strobe": strobe["strobe"], "payload": strobe["payload"]})
-    done, errors = peer.request("tx", fields, "tx_done", TX_DONE_TIMEOUT_S)
-    for error in errors:
-        show(error)
-    if done is None:
-        sys.exit("bench: no tx_done")
-    show(done)
+    sent = busy = 0
+    for attempt in range(args.repeat):
+        if attempt:
+            time.sleep(args.pause_ms / 1000)
+        seq = peer.send("tx", fields)
+        # Every command gets exactly one reply (spec §2.2), so the first one naming the tx ends the wait: a
+        # `channel_busy` does not wait out the timeout for a tx_done that cannot follow.
+        reply = peer.wait_for(TX_DONE_TIMEOUT_S, lambda m: m.fields.get("cmd_seq") == seq)
+        if reply is None:
+            sys.exit("bench: no tx_done")
+        show(reply)
+        if reply.name == "tx_done":
+            sent += 1
+        elif reply.fields.get("code") == "channel_busy" and args.repeat > 1:
+            busy += 1
+        else:
+            sys.exit("bench: no tx_done")
+    if args.repeat > 1:
+        print(f"{sent} tx_done, {busy} channel_busy of {args.repeat}")
 
 
 def main(argv: list[str]) -> int:
@@ -169,6 +189,11 @@ def main(argv: list[str]) -> int:
     listen_parser.add_argument("--hold-us", type=int, help="with --scan: time to stay after a frame (default: the vector's)")
     send_parser.add_argument("--payload", help="PSDU without FCS, hex (default: the spec's example)")
     send_parser.add_argument("--strobe", action="store_true", help="the wake strobe of the spec's long train")
+    send_parser.add_argument("--cca-threshold", type=int, metavar="DBM",
+                             help="transmit behind the clear-channel check: a level at or above DBM is busy")
+    send_parser.add_argument("--repeat", type=int, default=1, metavar="N",
+                             help="send N times without booting again; a channel_busy is counted, not an error")
+    send_parser.add_argument("--pause-ms", type=int, default=0, metavar="MS", help="with --repeat: pause between sends")
     args = parser.parse_args(argv[1:])
     if args.command == "listen" and not args.scan and (args.dwell_us is not None or args.hold_us is not None):
         parser.error("--dwell-us and --hold-us need --scan")

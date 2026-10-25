@@ -475,8 +475,27 @@ TEST_F(SimRadioTest, TheCheckMeasuresTheTxFrequencyNotTheOneItWasListeningOn) {
   EXPECT_EQ(events.done.size(), 1U);
 }
 
-TEST_F(SimRadioTest, TheCheckLooksAtTheChannelJustBeforeTheStartNotWhenTheCommandCame) {
-  // Busy until 704; the frame is to start at 1000, so the check (at 1000 - ramp-up) finds it quiet.
+TEST_F(SimRadioTest, TheCheckLooksAtTheWindowBeforeTheStartNotWhenTheCommandCame) {
+  // Busy until 704; the frame is to start at 1800, so the window (from 1800 - ramp-up - 768 to
+  // 1800 - ramp-up) begins after it and finds the channel quiet.
+  send(CH20, 0, false, IO_SFD, -40);
+  hal::TxRequest request;
+  request.freq_hz = CH20;
+  request.psdu = PSDU14.data();
+  request.len = PSDU14.size();
+  request.start_us = 1800;
+  request.cca = true;
+  request.cca_threshold_dbm = -70;
+  radio.transmit(request);
+  clock.advance_to(5000);
+  EXPECT_TRUE(events.busy.empty());
+  ASSERT_EQ(air.device_frames().size(), 1U);
+  EXPECT_EQ(air.device_frames()[0].start_us, 1800U);
+}
+
+TEST_F(SimRadioTest, AFrameThatEndsInsideTheWindowMakesTheChannelBusy) {
+  // On the air until 704, inside the window that ends at 1000 - ramp-up and begins 768 us before:
+  // a single reading at its end would find the channel quiet.
   send(CH20, 0, false, IO_SFD, -40);
   hal::TxRequest request;
   request.freq_hz = CH20;
@@ -487,8 +506,55 @@ TEST_F(SimRadioTest, TheCheckLooksAtTheChannelJustBeforeTheStartNotWhenTheComman
   request.cca_threshold_dbm = -70;
   radio.transmit(request);
   clock.advance_to(5000);
-  EXPECT_TRUE(events.busy.empty());
-  EXPECT_EQ(air.device_frames().size(), 1U);
+  ASSERT_EQ(events.busy.size(), 1U);
+  EXPECT_EQ(events.busy[0], -40);
+  EXPECT_TRUE(air.device_frames().empty());
+}
+
+TEST_F(SimRadioTest, AClearCheckStartsTheFrameNoSoonerThanTheWholeLeadAfterTheCommand) {
+  hal::TxRequest request;
+  request.freq_hz = CH20;
+  request.psdu = PSDU14.data();
+  request.len = PSDU14.size();
+  request.start_us = 0;  // as early as possible
+  request.cca = true;
+  request.cca_threshold_dbm = -70;
+  radio.transmit(request);
+  clock.advance_to(5000);
+  ASSERT_EQ(air.device_frames().size(), 1U);
+  EXPECT_EQ(air.device_frames()[0].start_us, static_cast<uint64_t>(kite::models::nrf52840::CCA_LEAD_US));
+}
+
+// A foreign train of 352 us frames every 1000 us leaves a gap of 648 us. Whatever the phase of the
+// command, the check's 768 us window overlaps a frame, so no transmission with `cca` gets out.
+TEST_F(SimRadioTest, EveryCheckInAForeignOneMillisecondTrainFindsTheChannelBusy) {
+  constexpr uint64_t FRAME_US = 352;
+  constexpr uint64_t PERIOD_US = 1000;
+  constexpr uint32_t TRAIN_FRAMES = 40;
+  std::vector<uint8_t> psdu;
+  while (kite::core::ieee802154::tx_airtime_us(psdu.size()) < FRAME_US)
+    psdu.push_back(0x55);
+  ASSERT_EQ(kite::core::ieee802154::tx_airtime_us(psdu.size()), FRAME_US);
+  for (uint32_t i = 0; i < TRAIN_FRAMES; ++i)
+    air.add_frame(SimAir::peer_frame(CH20, 1000 + i * PERIOD_US, psdu, false, IO_SFD, -50));
+  constexpr uint32_t PHASES = 25;
+  for (uint32_t i = 0; i < PHASES; ++i) {
+    // A start time that moves through every phase of the train (a prime step, so the phases differ).
+    const uint32_t start = 3000 + i * 997 + i * 41;
+    events.busy.clear();
+    hal::TxRequest request;
+    request.freq_hz = CH20;
+    request.psdu = PSDU14.data();
+    request.len = PSDU14.size();
+    request.start_us = start;
+    request.cca = true;
+    request.cca_threshold_dbm = -70;
+    radio.transmit(request);
+    clock.advance_to(start + 2000);
+    ASSERT_EQ(events.busy.size(), 1U) << "start " << start;
+    EXPECT_EQ(events.busy[0], -50);
+  }
+  EXPECT_TRUE(air.device_frames().empty());
 }
 
 }  // namespace

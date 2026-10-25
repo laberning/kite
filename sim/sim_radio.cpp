@@ -15,7 +15,9 @@ namespace p = core::ieee802154;
 
 SimRadio::SimRadio(SimClock &clock, SimAir &air, int air_id)
     : SimRadioBase(clock, air, air_id, models::nrf52840::radio_info(),
-                   {models::nrf52840::radio_info().ramp_up_us, models::nrf52840::radio_info().ramp_up_us, 0, 0}) {}
+                   {models::nrf52840::radio_info().ramp_up_us, models::nrf52840::radio_info().ramp_up_us,
+                    models::nrf52840::RAMP_UP_US + models::nrf52840::ED_SETTLE_US, models::nrf52840::ED_WINDOW_US,
+                    models::nrf52840::CCA_DECISION_US + models::nrf52840::RAMP_UP_US}) {}
 
 void SimRadio::set_profile(bridle::PhyProfile /*profile*/) {
   // The only profile is 802.15.4; a change of profile stops the radio, as the core does before it.

@@ -66,8 +66,8 @@ CcaPlan plan_cca(uint32_t start_us, uint32_t now_us) {
   plan.rxen_us = core::add_us(start_us, -static_cast<int64_t>(CCA_LEAD_US));
   if (core::signed_diff_us(plan.rxen_us, now_us) < static_cast<int32_t>(MIN_ARM_US + RADIO_DISABLE_US))
     plan.rxen_us = now_us + MIN_ARM_US + RADIO_DISABLE_US;
-  plan.rssi_us = plan.rxen_us + RAMP_UP_US + RSSI_SETTLE_US;
-  plan.txen_us = plan.rssi_us + CCA_DECISION_US;
+  plan.ed_us = plan.rxen_us + RAMP_UP_US + ED_SETTLE_US;
+  plan.txen_us = plan.ed_us + ED_WINDOW_US + CCA_DECISION_US;
   plan.start_us = plan.txen_us + RAMP_UP_US;
   return plan;
 }
