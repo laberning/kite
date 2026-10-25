@@ -71,6 +71,7 @@ script-test: tools
 	@python3 scripts/pio_upload_wait_test.py
 	@python3 scripts/upload_test.py
 	@python3 scripts/makefile_test.py
+	@python3 scripts/release_files_test.py
 	@$(PY) scripts/bench_test.py
 	@$(PY) scripts/bench868_test.py
 	@$(PY) scripts/session_replay_test.py
@@ -260,6 +261,12 @@ build-all:
 upload:
 	$(FIRMWARE_ENV) scripts/upload.sh $(BOARD)
 
+# The files of a release under build/release/: one kite-<version>-<board>.uf2 per board, SHA256SUMS and the
+# release notes. RELEASE_TAG=vX.Y.Z refuses a build whose version is not that tag's (the release workflow sets it).
+RELEASE_TAG ?=
+release-files: build-all
+	python3 scripts/release_files.py --out build/release $(if $(RELEASE_TAG),--expect-tag $(RELEASE_TAG)) $(BOARDS)
+
 # The .uf2 for the board's bootloader: double-tap reset, then drag it onto the drive that appears.
 # Needs no serial port, so it is the way to flash from WSL2. UF2_DRIVE (a mounted bootloader drive,
 # e.g. /mnt/e after `sudo mount -t drvfs E: /mnt/e`) copies it there too.
@@ -281,5 +288,5 @@ check: lint test build-all conformance-sim session-replay
 test-unit: unit-test
 
 .PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
-	docs-prose-check doxygen-check host-run unit-test unit-test-asan clean-host fuzz-codec fuzz-dispatcher build build-all upload uf2 logs lint \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 logs lint \
 	test check test-unit

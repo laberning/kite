@@ -32,6 +32,7 @@ make build KITE_DEV=1 # a development firmware: all log levels (KITE_LOG_LEVEL 4
 make build KITE_RSSI_SETTLE_US=N  # a build with another clear-channel settle on the SX1262 (for measuring it; see docs/testing.md)
 make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port)
 make uf2 BOARD=…      # build, then print the path of firmware.uf2 (UF2_DRIVE=/mnt/e also copies it)
+make release-files   # build-all, then build/release/: kite-<version>-<board>.uf2 per board, SHA256SUMS, release notes
 make logs BOARD=…     # serial monitor
 make fuzz-codec       # libFuzzer on the codec, FUZZ_TIME seconds (default 60), seeded from the vectors
 make fuzz-dispatcher  # libFuzzer on the whole core on the simulator (docs/testing.md)
@@ -176,6 +177,18 @@ The firmware runs no hardware watchdog: it would keep running into the bootloade
   under usbipd-win; Nordic forum threads describe the same kind of host/device desynchronisation
   after a device reset, with "close the port, reset, reopen" as the cure). The tools
   open the port a second time after it comes back.
+
+## Releases
+
+Pushing a tag `vX.Y.Z` releases Kite: the release workflow runs `make check`, then `make release-files
+RELEASE_TAG=vX.Y.Z`, and publishes a GitHub release with one `kite-X.Y.Z-<board>.uf2` per board, `SHA256SUMS` and
+notes that say which file is for which board. The firmware's version comes from `git describe`, so tag the commit
+the release is built from; `RELEASE_TAG` refuses a build that reports any other version (a dirty tree, or a commit
+after the tag), and the workflow then publishes nothing.
+
+```bash
+git tag v0.6.0 && git push origin v0.6.0
+```
 
 ## The Bridle release
 
