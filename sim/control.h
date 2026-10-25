@@ -21,17 +21,19 @@ namespace kite::sim {
 struct Request {
   /// What is asked.
   enum class Kind : uint8_t {
-    NOW,      ///< `now`
-    ADVANCE,  ///< `advance US [stop]`
-    RESET,    ///< `reset`
-    HOLD,     ///< `hold LINK on [BYTES]` or `hold LINK off`
-    AIR,      ///< `air JSON`
-    AIR_LOG,  ///< `air_log`
+    NOW,         ///< `now`
+    ADVANCE,     ///< `advance US [stop]`
+    RESET,       ///< `reset`
+    HOLD,        ///< `hold LINK on [BYTES]` or `hold LINK off`
+    LINK_CLOSE,  ///< `link_close LINK`
+    LINK_OPEN,   ///< `link_open LINK`
+    AIR,         ///< `air JSON`
+    AIR_LOG,     ///< `air_log`
   };
   Kind kind{Kind::NOW};  ///< The request.
   uint64_t us{0};        ///< ADVANCE: µs to run, at least 1.
   bool stop{false};      ///< ADVANCE: end at the first message written on a link.
-  size_t link{0};        ///< HOLD: 0 or 1.
+  size_t link{0};        ///< HOLD, LINK_CLOSE, LINK_OPEN: 0 or 1.
   bool on{false};        ///< HOLD: the host stops (true) or resumes (false) reading.
   size_t capacity{0};    ///< HOLD on: outbound buffer in bytes.
   SimAir::Frame frame;   ///< AIR: the frame, without its id.

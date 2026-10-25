@@ -68,6 +68,12 @@ class Dispatcher : public CommandHandler {
   Dispatcher(const DeviceInfo &info, EventQueue &queue, Stats &stats, RadioCommands &radios, hal::PlatformHal &platform)
       : info_(info), queue_(queue), stats_(stats), radios_(radios), platform_(platform) {}
 
+  /// Takes the protocol state back to a boot's (spec §2.1) after the host link was released or taken over: the
+  /// radios idle and unconfigured, `event_mask` at its boot value, the event queue empty. With @p takeover the
+  /// `ready` reports `reset_cause` `link_takeover` from now on, until the next reboot. Ignored while a
+  /// reboot is pending: the reboot does all of it.
+  void reset_protocol_state(bool takeover) override;
+
   /// Runs one command in a critical section of its own (ADR 0005); `set_params` judges its TLVs outside
   /// any section and applies them in one, so no section grows with the number of TLVs.
   void handle_command(const codec::Message &message) override;
@@ -164,6 +170,7 @@ class Dispatcher : public CommandHandler {
   hal::PlatformHal &platform_;       ///< Reset services and the clock.
   Reboot reboot_{Reboot::NONE};      ///< The reboot waiting for its `ack` to leave.
   uint32_t reboot_requested_ms_{0};  ///< `uptime_ms` when it was requested.
+  bool took_over_{false};            ///< A host link takeover happened since boot: `ready` reports `link_takeover`.
 };
 
 }  // namespace kite::core

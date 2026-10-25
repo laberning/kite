@@ -103,6 +103,15 @@ void Dispatcher::handle_command(const codec::Message &message) {
   handle_unlocked_(message);
 }
 
+void Dispatcher::reset_protocol_state(bool takeover) {
+  const CriticalSection section(platform_);
+  if (reboot_ != Reboot::NONE)
+    return;
+  radios_.reset_protocol_state();
+  queue_.clear();
+  took_over_ = took_over_ || takeover;
+}
+
 void Dispatcher::handle_unlocked_(const codec::Message &message) {
   if (reboot_ != Reboot::NONE)
     return;  // the ack of the reboot is queued; nothing after it is taken
@@ -252,7 +261,7 @@ size_t Dispatcher::build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity) {
   }
   const auto depth = static_cast<uint8_t>(EVENT_CAPACITY);
   codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::RX_QUEUE_DEPTH), &depth, 1);
-  const auto cause = static_cast<uint8_t>(platform_.reset_cause());
+  const auto cause = static_cast<uint8_t>(took_over_ ? bridle::ResetCause::LINK_TAKEOVER : platform_.reset_cause());
   codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::RESET_CAUSE), &cause, 1);
   return w.ok() ? w.size() : 0;
 }

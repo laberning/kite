@@ -46,6 +46,19 @@ class AgainstAFakeCoprocessor(unittest.TestCase):
             self.assertTrue(all(line.startswith("[bridle] ") for line in lines))
             self.assertGreaterEqual(len(lines), 8)  # soft_reset, ready, three set-up commands and their answers
 
+    def test_a_long_listen_sends_get_stats_before_the_host_link_could_be_taken(self):
+        from bridle.testing import fake_world
+
+        world = fake_world.World()
+        peer = bench.conformance.Peer(world.dut)
+        bench.boot_ready(peer)
+        peer.last_command_at -= bench.benchkit.KEEP_ALIVE_S + 1  # the last command is long ago
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bench.print_events(peer, 0.05)
+        self.assertEqual(world.dut.received[-1][0], "get_stats")
+        self.assertNotIn(" stats ", out.getvalue(), "the answer to the keep-alive is not an event to show")
+
     def test_listen_prints_what_arrives(self):
         from bridle.testing import fake_world
         from bridle import air

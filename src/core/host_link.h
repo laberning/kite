@@ -1,9 +1,9 @@
 #pragma once
 
 /// @file host_link.h
-/// @brief The host links (spec §2.1): deframing what the host sends on each, choosing the one host
-/// link, answering the other with `error(link_in_use)`, and writing the event queue out with the
-/// event counter assigned as each message is written.
+/// @brief The host links (spec §2.1): deframing what the host sends on each, choosing, releasing and handing
+/// over the one host link, answering the other with `error(link_in_use)`, and writing the event queue out with
+/// the event counter assigned as each message is written.
 /// @ingroup kite_core
 
 #include "core/codec/frame.h"
@@ -26,15 +26,27 @@ class CommandHandler {
   /// the interrupts for the sum of them. Never blocks. @p message views into the deframer and is valid
   /// only during the call.
   virtual void handle_command(const codec::Message &message) = 0;
+  /// The host link was released (@p takeover false: its USB port closed) or taken over by another link's `hello`
+  /// (@p takeover true). Takes the protocol state back to a boot's, as Dispatcher::reset_protocol_state()
+  /// describes. Called outside any critical section, before the `hello` of a takeover is handled.
+  virtual void reset_protocol_state(bool takeover) = 0;
 };
 
 /// @brief Up to two byte-stream links (UART and USB CDC-ACM) and the rules that make one of them
 /// the host link.
 ///
-/// **Link selection** (spec §2.1): the first link on which a *valid* command arrives is the host
-/// link until the next reset. A command on the other link is answered there with
-/// `error(link_in_use)`, and no events go there. An invalid frame (bad COBS, CRC or length) is
-/// dropped, counted in `Stats::link_err`, and selects no link.
+/// **Link selection** (spec §2.1): after a reset the first link on which a *valid* command arrives is the host
+/// link. A command on the other link is answered there with `error(link_in_use)`, and no events go there. An
+/// invalid frame (bad COBS, CRC or length) is dropped, counted in `Stats::link_err`, and selects no link.
+///
+/// **Release, expiry and takeover** (spec §2.1). When the host closes the port of the host link
+/// (hal::LinkHal::take_closed(), a USB port) the claim is released at once and the radios go idle. Any host
+/// link also expires after CLAIM_EXPIRY_MS without a valid command on it; an expired link stays the host link
+/// and keeps working until another link takes over. Only a valid `hello` takes a released or expired claim,
+/// on any link after a release and on the other link after an expiry; every other command there still gets
+/// `link_in_use`. A takeover resets the protocol state through CommandHandler::reset_protocol_state() and
+/// restarts the new link's event counter at 0 with the `ready` that answers the `hello`. Expiry is judged on the
+/// platform's `uptime_ms()` in every poll_rx() pass, so it is noticed however long the host has been silent.
 ///
 /// **Event counter** (spec §2.2): each link counts the messages written to it, starting with the
 /// unsolicited `ready` at 0 and wrapping 255 -> 0. The number is assigned when the message is
@@ -58,6 +70,9 @@ class HostLinks {
   static constexpr size_t MAX_LINKS = 2;
   /// The value of host_link() before a link is chosen.
   static constexpr uint8_t NO_LINK = 0xFF;
+  /// How long a host link may go without a valid command before another link's `hello` can take the claim
+  /// (spec §2.1), in ms.
+  static constexpr uint32_t CLAIM_EXPIRY_MS = 60000;
 
   /// Serves links that write events from @p queue and count errors in @p stats; masks interrupts
   /// through @p platform around the queue and the command handler.
@@ -84,7 +99,10 @@ class HostLinks {
   /// every link's transmitter has sent what it took.
   [[nodiscard]] bool drained() const;
 
-  /// The index of the host link, or NO_LINK before the first valid command.
+  /// True when the host link is silent for at least CLAIM_EXPIRY_MS: only a `hello` on another link takes it.
+  [[nodiscard]] bool host_expired() const { return expired_; }
+
+  /// The index of the host link, or NO_LINK before the first valid command and after a release.
   [[nodiscard]] uint8_t host_link() const { return host_; }
 
  private:
@@ -111,6 +129,13 @@ class HostLinks {
   static void flush(Port &port);
   /// Acts on the message the port's deframer holds. @return false if it must wait (backpressure).
   bool dispatch_(size_t index, CommandHandler &handler);
+  /// Answers the command held on the non-host port @p index with `error(link_in_use)`. @return false if the answer
+  /// cannot be staged yet.
+  bool refuse_(size_t index);
+  /// Releases the host link @p index whose host closed it: the radios idle, the claim free for a `hello`.
+  void release_(size_t index, CommandHandler &handler);
+  /// Notes the silence of the host link: sets @ref expired_ once it lasts CLAIM_EXPIRY_MS.
+  void check_expiry_();
 
   EventQueue &queue_;                      ///< Where events come from and replies wait.
   Stats &stats_;                           ///< Counts invalid frames.
@@ -118,6 +143,9 @@ class HostLinks {
   Port ports_[MAX_LINKS];                  ///< The added links.
   size_t port_count_{0};                   ///< Links added.
   uint8_t host_{NO_LINK};                  ///< The host link, once chosen.
+  bool released_{false};                   ///< The host link was released: only a `hello` takes the claim.
+  bool expired_{false};                    ///< The host link has been silent for CLAIM_EXPIRY_MS.
+  uint32_t last_command_ms_{0};            ///< `uptime_ms()` when the host link last sent a valid command.
   uint8_t boot_ready_[codec::MAX_BODY]{};  ///< The body of the boot `ready`, for staging it again.
   size_t boot_ready_len_{0};               ///< Bytes in @ref boot_ready_; 0 before send_boot_ready().
 };

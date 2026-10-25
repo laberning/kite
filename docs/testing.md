@@ -31,7 +31,7 @@ simulated clock.
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.5.0/README.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
@@ -111,7 +111,7 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.5.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
@@ -155,7 +155,8 @@ bridle-conformance --port $DUT --ref-port $REF $COMMON --release-build
 Then swap the boards' roles (the other board as the DUT) and run again. `--path-loss-db` is the loss
 between the two antennas: measure it once (the reference radio sends at +8 dBm, the DUT reports
 `rssi`; the difference is the loss; 35 dB with the boards 3 cm apart) and pass it. A value that is too low for the real distance makes C15 fail with `expected error(channel_busy), got a tx_done`: the runner sends the carrier only that far above the threshold, and it arrives below it. C10 and C16 hold the
-host's reading by dropping DTR, which a USB co-processor sees and a UART does not, so they run over USB.
+host's reading by dropping DTR while RTS stays high, which a USB co-processor sees and a UART does not, so they run
+over USB; a close drops both lines and releases the board (spec §2.1).
 Over USB the `boot_handshake` scenario is skipped (the port re-enumerates past its 2 s deadline); the
 UART run judges it.
 
@@ -282,6 +283,14 @@ kind of every reply and the values `params_ack` applied. Events that depend on t
 `frame_start`) are not compared. A recording of a host test pins what the host sends, not what a real board does, so
 it is no replacement for the bench. The files are copies of Home IO Control's `tests/corpus/sessions/bridle_868_*.yaml`;
 after a change of the 868 MHz setup there, copy them again and run `make session-replay`.
+
+A recording is a conversation with a real co-processor, so it is migrated to a later protocol version, not recorded
+again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
+current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
+is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#121-traces-and-session-recordings).
+`make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
+refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 
 The firmware ids in the table below (`0.0.0-dev+g…` and the commits named in its cells) name development builds from before
 this repository's first commit; they cannot be checked out.

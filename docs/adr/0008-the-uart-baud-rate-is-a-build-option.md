@@ -4,7 +4,7 @@
 
 ## Context
 
-The specification ([§2.1](https://github.com/laberning/bridle/blob/bridle-v0.5.0/README.md#21-transport-bindings)) fixes the UART at 1 000 000 baud, 8N1, and lets a port offer 115 200, 230 400,
+The specification ([§2.1](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#21-transport-bindings)) fixes the UART at 1 000 000 baud, 8N1, and lets a port offer 115 200, 230 400,
 460 800 or 921 600 as a build option, both sides set alike. Not every UART reaches 1 Mbaud: a USB-UART adapter on a
 bench, a host whose UART cannot, or a wiring that does not carry it. A CP2102 module received Kite's frames at
 1 Mbaud but sent frames Kite's receiver rejected with framing errors, while it answered every command from 115200
@@ -34,3 +34,7 @@ adapter's pause inside a frame does not split it.
 - The build flag is the only difference between the rates; the Makefile's own test covers it.
 - A run at a lower rate says nothing about 1 Mbaud timing, which still needs a peer that sends it. The bench record
   says which rate each run used.
+- A host that receives with the 802.15.4 radio needs 460800 baud or more (spec §2.1): another controller's wake
+  train puts a frame on the air every millisecond, and at 230400 baud its `frame_start` and `rx` events take
+  longer than that, so the event queue overflows. 115200 and 230400 stay for a host that uses only the
+  `gfsk_raw` radio.

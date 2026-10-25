@@ -404,7 +404,8 @@ void Radio802154::on_transmit_end_() {
   restore_crc_();  // before the receiver can start again, which takes at least the ramp-up
   if (tx_then_rx_) {
     // The shortcut DISABLED -> RXEN brings the receiver back on the same frequency; it needs the
-    // receive buffer and the receive shortcuts, which the frame just sent had no use for.
+    // receive buffer (named at FRAMESTART already; again here for a frame whose FRAMESTART was not seen) and the
+    // receive shortcuts, which the frame just sent had no use for.
     mode_ = Mode::RX;
     RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
     RADIO->SHORTS = RX_SHORTS;
@@ -453,6 +454,11 @@ void Radio802154::handle_interrupt_() {
       frame_active_ = true;
       const uint32_t sync_us = TIMER->CC[ClockChannel::SYNC];
       events_->on_frame_start(index_, sync_us, ieee::rx_end_deadline_us(sync_us, rx_buffer_[0]));
+    } else if (mode_ == Mode::TX && tx_then_rx_) {
+      // The transmission's START has latched its buffer, so the receive buffer can be named now, a frame's length
+      // before the last bit. Left to the PHYEND interrupt, a handler held off past the receiver's ramp-up (a
+      // critical section, ADR 0005) would let the shortcut chain start receiving into the transmit buffer.
+      RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
     }
   }
   // END is the end of the memory access (the frame is in RAM, the FCS checked): what a received frame

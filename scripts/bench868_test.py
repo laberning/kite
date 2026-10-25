@@ -58,7 +58,7 @@ class ScriptedCoprocessor(conformance.Link):
             info = [i for i in self.ready["info"] if i["id"] != "reset_cause"]
             self._emit("ready", {**self.ready, "info": [*info, {"id": "reset_cause", "value": "soft"}]})
         elif name == "hello":
-            self._emit("ready", self.ready)
+            self._emit("ready", {**self.ready, "cmd_seq": seq})
         elif name == "set_params":
             self._emit("params_ack", {"cmd_seq": seq, "radio": f["radio"], "applied": f["params"]})
         elif name == "tx" and "cca_threshold_dbm" in f and (
@@ -166,8 +166,8 @@ class Run(unittest.TestCase):
         code, out, link, logged = self._run("send", "--preamble", "1024", "--payload", "0102", "--tx-power", "3")
         self.assertEqual(code, 0)
         names = [n for n, _ in link.commands]
-        self.assertEqual(names, ["soft_reset", "set_params", "set_params", "tx"])
-        params = {p["id"]: p["value"] for p in link.commands[1][1]["params"]}
+        self.assertEqual(names, ["hello", "soft_reset", "set_params", "set_params", "tx"])  # hello takes a freed link
+        params = {p["id"]: p["value"] for p in link.commands[2][1]["params"]}
         self.assertEqual((params["phy_profile"], params["tx_power_dbm"]), ("gfsk_raw", 3))
         self.assertNotIn("tx_preamble_bytes", params)
         self.assertEqual(link.commands[-1][1]["preamble_bytes"], 1024)
@@ -185,10 +185,10 @@ class Run(unittest.TestCase):
 
     def test_the_receiver_overrides_reach_the_radio_params(self):
         _, _, link, _ = self._run("listen", "--seconds", "0.1", "--detect-bits", "8", "--sync-timeout-us", "20000")
-        params = {p["id"]: p["value"] for p in link.commands[1][1]["params"]}
+        params = {p["id"]: p["value"] for p in link.commands[2][1]["params"]}
         self.assertEqual((params["preamble_detect_bits"], params["sync_timeout_us"]), (8, 20000))
         _, _, link, _ = self._run("listen", "--seconds", "0.1")
-        params = {p["id"]: p["value"] for p in link.commands[1][1]["params"]}
+        params = {p["id"]: p["value"] for p in link.commands[2][1]["params"]}
         self.assertEqual((params["preamble_detect_bits"], params["sync_timeout_us"]), (16, 250000))
 
     def test_send_pauses_between_frames_but_not_before_the_first(self):

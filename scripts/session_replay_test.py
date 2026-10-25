@@ -43,6 +43,31 @@ class Mapping(unittest.TestCase):
         self.assertEqual(replay.remapped({"fields": {"radio": 0}}, {0: 1})["radio"], 1)
 
 
+class VersionRule(unittest.TestCase):
+    def test_a_recording_of_the_hosts_version_plays(self):
+        self.assertIsNone(replay.refused_by_version({"protocol": replay.bridle.PROTO_VERSION}))
+
+    def test_a_recording_of_another_version_is_refused_with_both_versions_named(self):
+        reason = replay.refused_by_version({"protocol": "0.1"})
+        self.assertIn("0.1", reason)
+        self.assertIn(replay.bridle.PROTO_VERSION, reason)
+
+    def test_every_committed_recording_plays(self):
+        for path in replay.DEFAULT_SESSIONS:
+            self.assertIsNone(replay.refused_by_version(yaml.safe_load(path.read_text())), path.name)
+
+    def test_a_refused_recording_is_skipped_by_name_and_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old.yaml"
+            old.write_text(yaml.safe_dump({"protocol": "0.1", "header": {}, "messages": []}))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = replay.main(["session_replay.py", str(old)])
+            self.assertEqual(code, 0)
+            self.assertIn("old.yaml: SKIPPED", out.getvalue())
+            self.assertIn("skipped: 1 (old.yaml)", out.getvalue())
+
+
 class Comparison(unittest.TestCase):
     command = {"msg_type": "tx", "seq": 3}
 

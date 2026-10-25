@@ -423,7 +423,7 @@ inline constexpr ScenarioEvent SCENARIO_12_EVENTS[] = {
     {3000, -1, SCENARIO_12_EVENT_1, 33},  // rx
 };
 
-/// The ieee802154_oqpsk_250k scenarios of scenarios.yaml, protocol 0.5, in file order.
+/// The ieee802154_oqpsk_250k scenarios of scenarios.yaml, protocol 0.6, in file order.
 inline constexpr Scenario SCENARIOS[] = {
     {"ordering_around_tx", SCENARIO_0_HOST, 1, SCENARIO_0_EVENTS, 3},
     {"retune_deferred_during_frame", SCENARIO_1_HOST, 1, SCENARIO_1_EVENTS, 3},

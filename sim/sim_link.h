@@ -23,6 +23,10 @@ namespace kite::sim {
 /// of `capacity` bytes, write() accepts only what fits and then nothing, and the core must cope
 /// (spec §11 C10 and C16 rely on exactly this). set_hold(false) delivers what queued, stamped with
 /// the time of the release.
+///
+/// A link can stand for a USB port: close_port() and open_port() are the host dropping and raising DTR
+/// (spec §11.1 `link_close` / `link_open`). While the port is closed write() accepts nothing, and the core is told
+/// of each close and open through take_closed() and take_opened(). A link used as a UART never has them called.
 class SimLink final : public hal::LinkHal {
  public:
   /// Bytes the host received, all written in the same µs.
@@ -39,11 +43,20 @@ class SimLink final : public hal::LinkHal {
 
   size_t read(uint8_t *buffer, size_t capacity) override;
   size_t write(const uint8_t *data, size_t length) override;
+  bool take_opened() override;
+  bool take_closed() override;
   [[nodiscard]] bool tx_idle() const override { return clock_.now_us() >= tx_free_us_; }
 
   /// Makes the transmitter busy for @p us after each write (the bytes themselves still reach the host at once),
   /// like a DMA transfer that takes its wire time; 0, the default, is a transmitter that is never busy.
   void set_tx_time_us(uint64_t us) { tx_time_us_ = us; }
+
+  /// The host closes the port (DTR low): the core is told once, and write() accepts nothing until open_port().
+  void close_port();
+  /// The host opens the port again (DTR high): the core is told once.
+  void open_port();
+  /// True while the host has the port closed.
+  [[nodiscard]] bool port_closed() const { return port_closed_; }
 
   /// Queues @p bytes for the core to read.
   void inject(const std::vector<uint8_t> &bytes) { inbound_.insert(inbound_.end(), bytes.begin(), bytes.end()); }
@@ -87,6 +100,9 @@ class SimLink final : public hal::LinkHal {
   uint64_t bytes_written_{0};        ///< Bytes write() accepted, for bytes_written().
   uint64_t tx_time_us_{0};           ///< How long a write keeps the transmitter busy, µs.
   uint64_t tx_free_us_{0};           ///< When the transmitter is idle again, on the SimClock.
+  bool port_closed_{false};          ///< The host closed the port (see close_port()).
+  bool opened_pending_{false};       ///< open_port() was called and take_opened() has not reported it.
+  bool closed_pending_{false};       ///< close_port() was called and take_closed() has not reported it.
 };
 
 }  // namespace kite::sim

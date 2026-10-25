@@ -7,12 +7,21 @@
 #include <Adafruit_TinyUSB.h>  // Serial is the core's TinyUSB CDC port; naming the header makes PlatformIO link the library
 #include <Arduino.h>
 
+#include "tusb.h"  // the CDC control line state: DTR and RTS
+
 #include <algorithm>
 
 namespace kite::ports::nrf52840 {
 
 void UsbLink::track_() {
-  if (Serial.dtr() == 0) {
+  // A bus that is gone (unplugged, not configured) counts as both lines low.
+  const uint8_t lines = tud_ready() ? tud_cdc_get_line_state() : 0;
+  if (lines == 0 && connected_) {
+    // DTR and RTS both low: the host closed the port (spec §2.1). DTR low alone is a host that has stopped reading.
+    connected_ = false;
+    closed_pending_ = true;
+  }
+  if ((lines & CDC_CONTROL_LINE_STATE_DTR) == 0) {
     dtr_high_ = false;
     open_ = false;
     return;
@@ -24,6 +33,7 @@ void UsbLink::track_() {
   if (!open_ && millis() - dtr_since_ms_ >= OPEN_SETTLE_MS) {
     open_ = true;
     opened_pending_ = true;
+    connected_ = true;
   }
 }
 
@@ -32,6 +42,13 @@ bool UsbLink::take_opened() {
   const bool opened = opened_pending_;
   opened_pending_ = false;
   return opened;
+}
+
+bool UsbLink::take_closed() {
+  track_();
+  const bool closed = closed_pending_;
+  closed_pending_ = false;
+  return closed;
 }
 
 bool UsbLink::tx_idle() const {

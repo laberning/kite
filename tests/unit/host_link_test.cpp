@@ -37,6 +37,8 @@ class Recorder : public CommandHandler {
       queue_.push_reply(ERROR, body, sizeof(body));
     }
   }
+  void reset_protocol_state(bool takeover) override { resets.push_back(takeover); }
+  std::vector<bool> resets;    ///< The `takeover` argument of every reset_protocol_state() call.
   std::vector<uint8_t> seqs;   ///< `seq` of every command handled.
   std::vector<uint8_t> types;  ///< `msg_type` of every command handled.
   uint32_t depth_at_call{0};   ///< Critical-section depth during the last call.
@@ -404,6 +406,185 @@ TEST_F(HostLinksTest, LinkInUseWaitsForAStagedFrameToLeave) {
   EXPECT_EQ(messages[0].msg_type, READY);
   EXPECT_EQ(messages[1].msg_type, ERROR);
   EXPECT_EQ(messages[1].seq, 1);
+}
+
+// === Release, expiry and takeover (spec §2.1) ===
+
+constexpr uint32_t EXPIRY = HostLinks::CLAIM_EXPIRY_MS;
+
+TEST_F(HostLinksTest, ClosingTheHostLinkReleasesTheClaimAndResetsTheProtocolState) {
+  usb.inject(hello(1));
+  pass();
+  ASSERT_EQ(links.host_link(), 1);
+  usb.host_closes();
+  pass();
+  EXPECT_EQ(links.host_link(), HostLinks::NO_LINK);
+  EXPECT_EQ(handler.resets, (std::vector<bool>{false})) << "the radios idle at once, no takeover yet";
+}
+
+TEST_F(HostLinksTest, ClosingALinkThatIsNotTheHostLinkChangesNothing) {
+  uart.inject(hello(1));
+  pass();
+  usb.host_closes();
+  pass();
+  EXPECT_EQ(links.host_link(), 0);
+  EXPECT_TRUE(handler.resets.empty());
+}
+
+TEST_F(HostLinksTest, AfterAReleaseOnlyAHelloTakesTheClaim) {
+  usb.inject(hello(1));
+  pass();
+  usb.host_closes();
+  pass();
+  uart.inject(frame(static_cast<uint8_t>(MsgType::GET_STATS), 7, {0}));
+  pass();
+  EXPECT_EQ(links.host_link(), HostLinks::NO_LINK) << "a command other than hello takes nothing";
+  const auto refused = read_messages(uart.from_core_);
+  ASSERT_EQ(refused.size(), 1U);
+  codec::Error error;
+  ASSERT_TRUE(decode_body(refused[0], error));
+  EXPECT_EQ(error.code, static_cast<uint8_t>(ErrorCode::LINK_IN_USE));
+  uart.inject(hello(8));
+  pass();
+  EXPECT_EQ(links.host_link(), 0);
+  EXPECT_EQ(handler.resets, (std::vector<bool>{false, true}));
+}
+
+TEST_F(HostLinksTest, TheReopenedUsbPortTakesTheReleasedClaimWithAHello) {
+  usb.inject(hello(1));
+  pass();
+  usb.host_closes();
+  pass();
+  usb.host_opens();
+  pass();
+  EXPECT_EQ(links.host_link(), HostLinks::NO_LINK);
+  usb.inject(hello(2));
+  pass();
+  EXPECT_EQ(links.host_link(), 1);
+}
+
+TEST_F(HostLinksTest, AReleasedClaimIsNotOfferedTheBootReadyAgainOnAReopen) {
+  const uint8_t body[2] = {0, 0};
+  links.send_boot_ready(body, sizeof(body));
+  links.pump_tx();
+  usb.inject(hello(1));
+  pass();
+  usb.host_closes();
+  pass();
+  usb.from_core_.clear();
+  usb.host_opens();
+  pass();
+  EXPECT_TRUE(usb.from_core_.empty());
+}
+
+TEST_F(HostLinksTest, TheClaimExpiresAtSixtySecondsOfSilence) {
+  platform.uptime_ms_ = 1000;
+  uart.inject(hello(1));
+  pass();
+  platform.uptime_ms_ = 1000 + EXPIRY - 1;
+  pass();
+  EXPECT_FALSE(links.host_expired());
+  usb.inject(hello(2));
+  pass();
+  EXPECT_EQ(links.host_link(), 0) << "one ms before the expiry a hello on the other link is refused";
+  platform.uptime_ms_ = 1000 + EXPIRY;
+  pass();
+  EXPECT_TRUE(links.host_expired());
+}
+
+TEST_F(HostLinksTest, AfterTheExpiryACommandOtherThanHelloIsRefusedOnTheOtherLink) {
+  uart.inject(hello(1));
+  pass();
+  platform.uptime_ms_ = EXPIRY + 1;
+  usb.inject(frame(static_cast<uint8_t>(MsgType::GET_STATS), 3, {0}));
+  pass();
+  EXPECT_EQ(links.host_link(), 0);
+  EXPECT_EQ(handler.seqs, (std::vector<uint8_t>{1}));
+  const auto messages = read_messages(usb.from_core_);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, ERROR);
+}
+
+TEST_F(HostLinksTest, AHelloOnTheOtherLinkTakesAnExpiredClaimAndRestartsItsCounter) {
+  const uint8_t ready_body[1] = {0};
+  links.send_boot_ready(ready_body, 1);
+  uart.inject(hello(1));
+  pass();
+  usb.from_core_.clear();
+  platform.uptime_ms_ = EXPIRY;
+  usb.inject(hello(9));
+  pass();
+  EXPECT_EQ(links.host_link(), 1);
+  EXPECT_EQ(handler.resets, (std::vector<bool>{true}));
+  EXPECT_EQ(handler.seqs, (std::vector<uint8_t>{1, 9}));
+  const auto messages = read_messages(usb.from_core_);
+  ASSERT_FALSE(messages.empty());
+  EXPECT_EQ(messages[0].seq, 0) << "the reply to the taking hello is the new link's first message";
+}
+
+TEST_F(HostLinksTest, TheOldLinkIsAnOrdinaryOtherLinkAfterATakeover) {
+  uart.inject(hello(1));
+  pass();
+  platform.uptime_ms_ = EXPIRY;
+  usb.inject(hello(2));
+  pass();
+  uart.from_core_.clear();
+  uart.inject(hello(3));
+  pass();
+  EXPECT_EQ(handler.seqs, (std::vector<uint8_t>{1, 2}));
+  const auto messages = read_messages(uart.from_core_);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, ERROR);
+}
+
+TEST_F(HostLinksTest, ASilentHostKeepsTheBoardWhileTheOtherLinkSaysNothing) {
+  uart.inject(hello(1));
+  pass();
+  platform.uptime_ms_ = 10 * EXPIRY;
+  pass();
+  EXPECT_TRUE(links.host_expired());
+  EXPECT_EQ(links.host_link(), 0);
+  uart.inject(hello(2));
+  pass();
+  EXPECT_EQ(handler.seqs, (std::vector<uint8_t>{1, 2})) << "the expired host link still works";
+  EXPECT_FALSE(links.host_expired()) << "and a command from it renews the claim";
+}
+
+TEST_F(HostLinksTest, ACommandOnTheHostLinkRestartsTheSixtySeconds) {
+  uart.inject(hello(1));
+  pass();
+  platform.uptime_ms_ = EXPIRY - 1;
+  uart.inject(hello(2));
+  pass();
+  platform.uptime_ms_ = 2 * EXPIRY - 2;
+  pass();
+  EXPECT_FALSE(links.host_expired());
+  platform.uptime_ms_ = 2 * EXPIRY - 1;
+  pass();
+  EXPECT_TRUE(links.host_expired());
+}
+
+TEST_F(HostLinksTest, AfterAResetTheFirstValidCommandStillTakesTheClaimOnAnyLink) {
+  usb.inject(frame(static_cast<uint8_t>(MsgType::GET_STATS), 4, {0}));
+  pass();
+  EXPECT_EQ(links.host_link(), 1);
+  EXPECT_TRUE(handler.resets.empty());
+}
+
+TEST_F(HostLinksTest, ATakeoverWaitsWhileTheNewLinkStillHoldsStagedBytes) {
+  uart.inject(hello(1));
+  pass();
+  platform.uptime_ms_ = EXPIRY;
+  usb.inject(frame(static_cast<uint8_t>(MsgType::GET_STATS), 5, {0}));
+  usb.set_write_budget(0);
+  pass();  // the refusal is staged, and the link accepts nothing
+  usb.inject(hello(6));
+  pass();
+  EXPECT_EQ(links.host_link(), 0) << "the hello waits behind the staged answer";
+  usb.unlimited();
+  pass();
+  pass();
+  EXPECT_EQ(links.host_link(), 1);
 }
 
 }  // namespace

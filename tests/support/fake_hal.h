@@ -190,6 +190,12 @@ class FakeLink : public hal::LinkHal {
     return opened;
   }
 
+  bool take_closed() override {
+    const bool closed = closed_;
+    closed_ = false;
+    return closed;
+  }
+
   [[nodiscard]] bool tx_idle() const override { return !tx_busy_; }
 
   /// Makes tx_idle() false (@p busy) or true: the transmitter still holds bytes write() took.
@@ -197,6 +203,8 @@ class FakeLink : public hal::LinkHal {
 
   /// Makes the next take_opened() true, as a host opening the port does.
   void host_opens() { opened_ = true; }
+  /// Makes the next take_closed() true, as a host closing the port does.
+  void host_closes() { closed_ = true; }
 
   /// Queues bytes for the core to read.
   void inject(const std::vector<uint8_t> &bytes) { to_core_.insert(to_core_.end(), bytes.begin(), bytes.end()); }
@@ -211,6 +219,7 @@ class FakeLink : public hal::LinkHal {
  private:
   size_t write_budget_{SIZE_MAX};  ///< Bytes the link still accepts.
   bool opened_{false};             ///< A host opened the link since take_opened() last said so.
+  bool closed_{false};             ///< A host closed the link since take_closed() last said so.
   bool tx_busy_{false};            ///< The transmitter holds bytes (tx_idle() is false).
 };
 

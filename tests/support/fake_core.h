@@ -87,6 +87,14 @@ class FakeCore : public core::RadioCommands {
     mask = m;
     calls.push_back("set_event_mask " + std::to_string(m));
   }
+  void reset_protocol_state() override {
+    calls.push_back("reset_protocol_state");
+    mask = 0;
+    for (size_t r = 0; r < configs.size(); r++) {
+      configs[r] = core::RadioConfig{};
+      states[r] = core::RadioState::UNCONFIGURED;
+    }
+  }
   void rx_on(uint8_t r, uint32_t hz, bool force) override {
     calls.push_back("rx_on " + std::to_string(r) + " " + std::to_string(hz) + (force ? " force" : ""));
     if (on_rx_on)

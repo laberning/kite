@@ -41,16 +41,8 @@ void HostLinks::send_boot_ready(const uint8_t *body, size_t len) {
   }
 }
 
-bool HostLinks::dispatch_(size_t index, CommandHandler &handler) {
+bool HostLinks::refuse_(size_t index) {
   Port &port = ports_[index];
-  if (host_ == NO_LINK || host_ == index) {
-    if (!queue_.accepting_commands())
-      return false;
-    host_ = static_cast<uint8_t>(index);
-    handler.handle_command(port.deframer.message());  // takes the critical sections it needs itself
-    return true;
-  }
-  // The other link: answer where it asked, once the answer can be staged.
   if (port.out_len != 0)
     return false;
   uint8_t body[4];  // cmd_seq, code, detail (u16)
@@ -60,7 +52,55 @@ bool HostLinks::dispatch_(size_t index, CommandHandler &handler) {
   return true;
 }
 
+void HostLinks::check_expiry_() {
+  if (host_ != NO_LINK && !expired_ && platform_.uptime_ms() - last_command_ms_ >= CLAIM_EXPIRY_MS)
+    expired_ = true;
+}
+
+void HostLinks::release_(size_t index, CommandHandler &handler) {
+  Port &port = ports_[index];
+  port.in_len = port.in_pos = 0;  // what the gone host sent is not for the next one
+  port.pending = false;
+  port.deframer = codec::Deframer{};
+  port.out_len = port.out_pos = 0;
+  host_ = NO_LINK;
+  released_ = true;
+  expired_ = false;
+  handler.reset_protocol_state(false);
+}
+
+bool HostLinks::dispatch_(size_t index, CommandHandler &handler) {
+  Port &port = ports_[index];
+  const bool is_hello = port.deframer.message().msg_type == static_cast<uint8_t>(bridle::MsgType::HELLO);
+  const bool free_claim = (host_ == NO_LINK && released_) || (host_ != NO_LINK && host_ != index && expired_);
+  if (free_claim && !is_hello)
+    return refuse_(index);
+  if (host_ != NO_LINK && host_ != index && !expired_)
+    return refuse_(index);
+  if (!queue_.accepting_commands())
+    return false;
+  if (free_claim) {
+    // The takeover: the new link's counter restarts with the `ready` that answers its `hello`, which needs
+    // the link to have nothing staged or half-written.
+    if (port.out_len != 0)
+      return false;
+    handler.reset_protocol_state(true);
+    port.event_seq = 0;
+    released_ = false;
+  }
+  host_ = static_cast<uint8_t>(index);
+  expired_ = false;
+  last_command_ms_ = platform_.uptime_ms();
+  handler.handle_command(port.deframer.message());  // takes the critical sections it needs itself
+  return true;
+}
+
 void HostLinks::poll_rx(CommandHandler &handler) {
+  for (size_t index = 0; index < port_count_; index++) {
+    if (ports_[index].link->take_closed() && host_ == index)
+      release_(index, handler);
+  }
+  check_expiry_();
   for (size_t index = 0; index < port_count_; index++) {
     Port &port = ports_[index];
     for (;;) {
@@ -102,7 +142,7 @@ bool HostLinks::drained() const {
 void HostLinks::pump_tx() {
   for (size_t index = 0; index < port_count_; index++) {
     Port &port = ports_[index];
-    if (port.link->take_opened() && host_ == NO_LINK && boot_ready_len_ != 0 && port.out_pos == 0) {
+    if (port.link->take_opened() && host_ == NO_LINK && !released_ && boot_ready_len_ != 0 && port.out_pos == 0) {
       port.event_seq = 0;  // nothing else was ever sent here: this is the first message again
       stage(port, static_cast<uint8_t>(bridle::MsgType::READY), boot_ready_, boot_ready_len_);
     }

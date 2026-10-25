@@ -55,6 +55,11 @@ void Radio::reset() {
   hal_.idle();
 }
 
+void Radio::reset_to_boot() {
+  reset();
+  config_ = RadioConfig{};
+}
+
 // === Params ===
 
 void Radio::set_profile(bridle::PhyProfile profile) {

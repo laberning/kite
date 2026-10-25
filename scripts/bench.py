@@ -102,8 +102,9 @@ def print_events(peer: conformance.Peer, seconds: float) -> None:
     deadline = time.monotonic() + seconds if seconds else None
     try:
         while deadline is None or time.monotonic() < deadline:
+            benchkit.keep_alive(peer)  # a quiet listen still sends a command often enough to keep the host link
             message = peer.receive(0.2)
-            if message is not None:
+            if message is not None and message.name != "stats":  # the answer to the keep-alive
                 show(message)
     except KeyboardInterrupt:
         pass

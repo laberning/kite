@@ -64,6 +64,12 @@ int8_t KiteCore::set_tx_power(uint8_t radio, int8_t requested_dbm) { return radi
 
 void KiteCore::set_test_fcs_xor(uint8_t radio, uint16_t mask) { radio_(radio).set_test_fcs_xor(mask); }
 
+void KiteCore::reset_protocol_state() {
+  for (uint8_t i = 0; i < radio_count_; i++)
+    radio_(i).reset_to_boot();
+  event_mask_ = 0;
+}
+
 // === Commands ===
 
 void KiteCore::idle_others_(uint8_t radio) {

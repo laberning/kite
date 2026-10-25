@@ -5,6 +5,10 @@ answers must match what the recording's co-processor answered.
 
     scripts/session_replay.py [--sim BIN] [--dry-run] [FILE...]
 
+A recording whose protocol version the host rule (spec §10.2, `bridle.version_accepted`) refuses is not played:
+it is reported as `SKIPPED` by name, with the reason, and the run prints how many it skipped, so a release gate
+that must have none can fail on the count. Migrate such a recording with `bridle-session migrate`.
+
 A recording from a test of Home IO Control's driver names its radios by index in the fake
 co-processor it ran against (one `gfsk_raw` radio as radio 0); the simulator is the dual-band
 board, so a command's `radio` is mapped to the simulator's radio with the same profile. Compared per
@@ -88,6 +92,14 @@ def compare(command: dict, expected: list[dict], got: list[conformance.Message])
     return problems
 
 
+def refused_by_version(recording: dict) -> str | None:
+    """Why the host rule of spec §10.2 refuses to play @p recording (encoded in `protocol`), or None when it plays."""
+    major, minor = (int(part) for part in str(recording["protocol"]).split("."))
+    if bridle.version_accepted((bridle.PROTO_MAJOR, bridle.PROTO_MINOR), (major, minor)):
+        return None
+    return f"recorded at protocol {major}.{minor}, the host speaks {bridle.PROTO_VERSION}"
+
+
 def replay(path: Path, sim_argv: list[str]) -> list[str]:
     recording = yaml.safe_load(path.read_text())
     session = air.SimSession(sim_argv)
@@ -130,11 +142,17 @@ def main(argv: list[str]) -> int:
             for command in host_commands(recording):
                 print(json.dumps({"file": path.name, "msg": command["msg_type"], "seq": command["seq"]}))
         return 0
-    problems = []
+    problems, skipped = [], []
     for path in files:
+        reason = refused_by_version(yaml.safe_load(path.read_text()))
+        if reason is not None:
+            print(f"{path.name}: SKIPPED ({reason})")
+            skipped.append(path.name)
+            continue
         found = replay(path, [str(args.sim)])
         print(f"{path.name}: {'OK' if not found else 'FAIL'}")
         problems += found
+    print(f"skipped: {len(skipped)}" + (f" ({', '.join(skipped)})" if skipped else ""))
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

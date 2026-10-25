@@ -102,14 +102,15 @@ the other side's RX), join the grounds, and use 3.3 V logic. 1 Mbaud is verified
 running Home IO Control as host (11 of 11 resets, no link errors, see [testing.md](testing.md)).
 A 3.3 V USB-UART adapter set to 1 Mbaud can stand in for the ESP32. If Kite's boot `ready` arrives on
 the adapter and no command is answered, first check that no USB tool has talked to the board since its
-last reset: the board takes the first link that sends a valid command as its host link and answers the
-other with `error(link_in_use)` (see below). A run that blamed 1 Mbaud and the adapter's rate table (a CP2102)
+last reset, or until its port closes or its host falls silent: the board takes the first link that sends a valid
+command as its host link and answers the other with `error(link_in_use)` (see below). A run that blamed 1 Mbaud and the adapter's rate table (a CP2102)
 started with USB probes on the board, so it proves nothing about the adapter; it has not been repeated with a
 freshly reset board.
 
 Any build can run the UART at another rate, for a host or an adapter that cannot send a clean
 1 Mbaud: `make upload BOARD=… KITE_UART_BAUD=921600` (115200, 230400, 460800, 921600 or 1000000; add
-`KITE_DEV=1` for a development build). The host must run the same rate, or the link stays silent:
+`KITE_DEV=1` for a development build; a host that receives at 2.4 GHz needs 460800 or more, because the 802.15.4
+events of another controller's wake train do not fit a slower link). The host must run the same rate, or the link stays silent:
 the runner's `--baud` names it, and Home IO Control's `uart: baud_rate:` does on the ESP32 side. The
 rate is a build-time choice rather than a Bridle param so that a host can never cut itself off from
 the board ([ADR 0008](adr/0008-the-uart-baud-rate-is-a-build-option.md)).
@@ -117,10 +118,17 @@ the board ([ADR 0008](adr/0008-the-uart-baud-rate-is-a-build-option.md)).
 If the host's `hello` over the UART gets only `error` replies with code `link_in_use` (0x0C), the
 board has taken the USB link as its host link: something talked to it over USB since its last reset
 (`bench.py`, the runner, a serial monitor that sends commands). Reset the board; it is the same cause
-whatever the baud rate, so check it before suspecting the rate or the wiring.
+whatever the baud rate, so check it before suspecting the rate or the wiring. The claim is freed without a
+reset in two ways: closing the USB port that holds it releases it at once, and a host link that sends no command for
+60 s can be taken over by a `hello` on the other link (spec §2.1). A hub on the UART therefore gets the board back
+after the PC tool exits, with no reset line: its `hello` is accepted as soon as the port is closed, or after the
+60 s the hub keeps retrying for. A takeover leaves the radios unconfigured, so the hub configures them again; its
+`ready` reports `reset_cause` `link_takeover`.
 
 The USB CDC-ACM port needs no wiring; the first link on which a valid command arrives is the host
-link until the next reset (spec §2.1).
+link until the next reset, until its port closes, or until another link's `hello` takes it after 60 s of silence
+(spec §2.1). A tool that holds the port open for a long time sends a command at least every 30 s (the bench scripts
+do, through `bridle.benchkit.keep_alive`); a silent one is taken over by whoever says `hello` next.
 
 The LED blinks until a host has sent a valid command, then stays on.
 
@@ -194,7 +202,7 @@ between it and its peers. It is the code that ships in the firmware, and nothing
 that qualify the simulator are the ones that will qualify a board.
 
 The simulator has no interface of its own. A program drives it over the control channel of the spec
-([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.5.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
+([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
 of this repository is the spec's conformance runner. Run the simulator by hand only to look at its
 output:
 

@@ -67,6 +67,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   int8_t set_tx_power(uint8_t radio, int8_t requested_dbm) override;
   void set_test_fcs_xor(uint8_t radio, uint16_t mask) override;
   void set_event_mask(uint8_t mask) override { event_mask_ = mask; }
+  void reset_protocol_state() override;
   void rx_on(uint8_t radio, uint32_t freq_hz, bool force) override;
   void idle(uint8_t radio) override;
   void tx(uint8_t radio, uint8_t cmd_seq, const codec::Tx &command) override;

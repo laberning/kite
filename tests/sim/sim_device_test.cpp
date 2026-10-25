@@ -284,4 +284,134 @@ TEST(SimDevice, AResetLeavesBothRadiosUnconfigured) {
   EXPECT_EQ(messages[0].body[1], static_cast<uint8_t>(::bridle::ErrorCode::NOT_CONFIGURED));
 }
 
+// === Host link release, expiry and takeover (spec §2.1) ===
+
+/// The `reset_cause` of a `ready` message: the value of its last info TLV.
+uint8_t cause_of(const Wire &ready) { return ready.body.back(); }
+
+/// Makes link @p link the host link, configures radio 0 for 802.15.4 and starts the wake-up strobe (about
+/// 0.5 s on the air). Returns once the strobe has begun.
+void start_strobe(SimDevice &device, size_t link) {
+  command(device, link, MsgType::HELLO, 1);
+  command(device, link, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
+  command(device, link, MsgType::TX, 3, kite::test::vector_body("tx_io_wake_strobe"));
+  device.clock().advance(100'000);
+  device.poll();
+}
+
+TEST(SimDeviceLinkClaim, ClosingTheHostUsbPortStopsTheTransmissionAtOnceAndNothingIsEverReportedForIt) {
+  SimDevice device;
+  start_strobe(device, 1);
+  const size_t on_air = device.air().device_frames().size();
+  ASSERT_GT(on_air, 10U);
+  ASSERT_LT(on_air, 400U) << "the strobe must still be running";
+  written(device, 0);
+  written(device, 1);
+  device.link(1).close_port();
+  device.poll();
+  device.clock().advance(2'000'000);
+  device.poll();
+  EXPECT_LE(device.air().device_frames().size(), on_air + 1) << "no frame after the close";
+  for (size_t link = 0; link < SimDevice::LINKS; link++) {
+    for (const auto &m : written(device, link))
+      EXPECT_NE(m.msg_type, static_cast<uint8_t>(MsgType::TX_DONE)) << "link " << link;
+  }
+}
+
+TEST(SimDeviceLinkClaim, AfterTheCloseOnlyAHelloOnTheUartTakesTheBoardAndItFindsItUnconfigured) {
+  SimDevice device;
+  start_strobe(device, 1);
+  device.link(1).close_port();
+  device.poll();
+  written(device, 0);
+  command(device, 0, MsgType::GET_STATS, 5, {0});
+  auto refused = written(device, 0);
+  ASSERT_EQ(refused.size(), 1U);
+  EXPECT_EQ(refused[0].msg_type, static_cast<uint8_t>(MsgType::ERROR));
+  command(device, 0, MsgType::HELLO, 6);
+  const auto ready = written(device, 0);
+  ASSERT_EQ(ready.size(), 1U);
+  EXPECT_EQ(ready[0].msg_type, static_cast<uint8_t>(MsgType::READY));
+  EXPECT_EQ(ready[0].seq, 0);
+  EXPECT_EQ(cause_of(ready[0]), static_cast<uint8_t>(::bridle::ResetCause::LINK_TAKEOVER));
+  command(device, 0, MsgType::RX_ON, 7, {0, 0x40, 0x90, 0x8A, 0x90, 0});
+  const auto not_configured = written(device, 0);
+  ASSERT_EQ(not_configured.size(), 1U);
+  EXPECT_EQ(not_configured[0].msg_type, static_cast<uint8_t>(MsgType::ERROR));
+  EXPECT_EQ(not_configured[0].body[1], static_cast<uint8_t>(::bridle::ErrorCode::NOT_CONFIGURED));
+}
+
+TEST(SimDeviceLinkClaim, SixtySecondsOfSilenceLetAHelloOnTheOtherLinkTakeOver) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);
+  command(device, 0, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
+  command(device, 0, MsgType::SET_PARAMS, 3, {0xFF, static_cast<uint8_t>(::bridle::ParamId::EVENT_MASK), 1, 1});
+  device.core()->stats().link_err = 7;
+  written(device, 0);
+  written(device, 1);
+  device.clock().advance(59'000'000);
+  device.poll();
+  command(device, 1, MsgType::HELLO, 4);
+  EXPECT_EQ(written(device, 1).back().msg_type, static_cast<uint8_t>(MsgType::ERROR)) << "59 s: still the host's";
+  device.clock().advance(1'000'000);
+  device.poll();
+  command(device, 1, MsgType::GET_STATS, 5, {0});
+  EXPECT_EQ(written(device, 1).back().msg_type, static_cast<uint8_t>(MsgType::ERROR)) << "only a hello takes it";
+  command(device, 1, MsgType::HELLO, 6);
+  const auto ready = written(device, 1);
+  ASSERT_EQ(ready.size(), 1U);
+  EXPECT_EQ(ready[0].msg_type, static_cast<uint8_t>(MsgType::READY));
+  EXPECT_EQ(ready[0].seq, 0) << "the new link's counter restarts";
+  EXPECT_EQ(ready[0].body[0], 6);
+  EXPECT_EQ(cause_of(ready[0]), static_cast<uint8_t>(::bridle::ResetCause::LINK_TAKEOVER));
+  EXPECT_EQ(device.core()->event_mask(), 0) << "event_mask is back at its boot value";
+  EXPECT_EQ(device.core()->state(0), kite::core::RadioState::UNCONFIGURED);
+  EXPECT_EQ(device.core()->stats().link_err, 7U) << "the counters count since boot";
+  command(device, 0, MsgType::GET_STATS, 7, {0});
+  const auto old = written(device, 0);
+  ASSERT_FALSE(old.empty());
+  EXPECT_EQ(old.back().msg_type, static_cast<uint8_t>(MsgType::ERROR)) << "the old link is an ordinary other link";
+}
+
+TEST(SimDeviceLinkClaim, ASilentHostLinkKeepsWorkingWhileTheOtherLinkSaysNothing) {
+  SimDevice device;
+  command(device, 0, MsgType::HELLO, 1);
+  written(device, 0);
+  device.clock().advance(200'000'000);
+  device.poll();
+  command(device, 0, MsgType::HELLO, 2);
+  const auto answered = written(device, 0);
+  ASSERT_EQ(answered.size(), 1U);
+  EXPECT_EQ(answered[0].msg_type, static_cast<uint8_t>(MsgType::READY));
+  EXPECT_NE(cause_of(answered[0]), static_cast<uint8_t>(::bridle::ResetCause::LINK_TAKEOVER));
+}
+
+TEST(SimDeviceLinkClaim, TheReopenedUsbPortAfterAReleaseIsNotOfferedTheBootReady) {
+  SimDevice device;
+  command(device, 1, MsgType::HELLO, 1);
+  device.link(1).close_port();
+  device.poll();
+  written(device, 1);
+  device.link(1).open_port();
+  device.poll();
+  EXPECT_TRUE(written(device, 1).empty());
+  command(device, 1, MsgType::HELLO, 2);
+  const auto ready = written(device, 1);
+  ASSERT_EQ(ready.size(), 1U);
+  EXPECT_EQ(ready[0].seq, 0);
+}
+
+TEST(SimDeviceLinkClaim, BeforeAnyHostLinkIsChosenAReopenedUsbPortGetsTheBootReadyAgain) {
+  SimDevice device;
+  written(device, 1);
+  device.link(1).close_port();
+  device.poll();
+  device.link(1).open_port();
+  device.poll();
+  const auto messages = written(device, 1);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::READY));
+  EXPECT_EQ(messages[0].seq, 0);
+}
+
 }  // namespace

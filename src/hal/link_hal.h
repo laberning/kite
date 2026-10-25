@@ -30,6 +30,11 @@ class LinkHal {
   /// never reports it: a UART has no such moment.
   virtual bool take_opened() { return false; }
 
+  /// True once each time the host has just closed the link, for links that can tell (a USB port sees DTR and RTS
+  /// drop). The core then releases the host link if this was it, and idles the radios at once (spec §2.1).
+  /// The default never reports it: a UART has no such signal.
+  virtual bool take_closed() { return false; }
+
   /// True when every byte write() took has left the link: the transmitter holds nothing. A reboot waits
   /// for it so the reply of the command that caused it is on the wire, not only in a DMA buffer or a
   /// USB FIFO. The default is true, for a link whose write() hands the bytes over finally.

@@ -328,8 +328,9 @@ def listen(peer, radio, args, log):
     deadline = time.monotonic() + args.seconds if args.seconds else None
     try:
         while deadline is None or time.monotonic() < deadline:
+            bench.benchkit.keep_alive(peer)  # a quiet listen still sends a command often enough to keep the host link
             message = peer.receive(0.2)
-            if message is not None:
+            if message is not None and message.name != "stats":  # the answer to the keep-alive
                 counts[str(message.name)] = counts.get(str(message.name), 0) + 1
                 show_rx(message, args.decode)
     except KeyboardInterrupt:

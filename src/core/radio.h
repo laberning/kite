@@ -124,6 +124,9 @@ class Radio : private Scan::Listener {
 
   /// Stops everything and forgets pending work (after a reboot or a profile change).
   void reset();
+  /// reset(), and the radio is unconfigured again as after a boot: every param must be set anew before
+  /// `rx_on`, `rx_scan` and `tx` (spec §9). A transmission in progress ends without a `tx_done`.
+  void reset_to_boot();
 
  private:
   /// What the radio is doing, apart from a frame arriving.

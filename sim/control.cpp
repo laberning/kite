@@ -326,6 +326,22 @@ bool parse_request(const std::string &line, Request &out, std::string &error) {
     }
     return true;
   }
+  if (verb == "link_close" || verb == "link_open") {
+    if (!arity(2, 2))
+      return false;
+    out.kind = verb == "link_close" ? Request::Kind::LINK_CLOSE : Request::Kind::LINK_OPEN;
+    uint64_t link = 0;
+    if (!parse_uint(w[1], link) || link >= SimDevice::LINKS) {
+      error = "\"" + verb + "\" needs link 0 or 1";
+      return false;
+    }
+    if (link == 0) {
+      error = "link 0 is UART-like and has no DTR";
+      return false;
+    }
+    out.link = static_cast<size_t>(link);
+    return true;
+  }
   if (verb == "air") {
     const size_t at = line.find("air");
     const std::string json = line.substr(at + 3);
@@ -384,6 +400,14 @@ std::string Control::execute_(const Request &request, std::vector<std::string> &
         device_.link(request.link).set_capacity(request.capacity);
       device_.link(request.link).set_hold(request.on);
       device_.poll();  // a released link takes the events that waited
+      break;
+    case Request::Kind::LINK_CLOSE:
+    case Request::Kind::LINK_OPEN:
+      if (request.kind == Request::Kind::LINK_CLOSE)
+        device_.link(request.link).close_port();
+      else
+        device_.link(request.link).open_port();
+      device_.poll();  // the core notices the close or open at the current time
       break;
     case Request::Kind::AIR:
       if (request.frame.start_us < clock.now_us())

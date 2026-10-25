@@ -6,9 +6,9 @@
 
 namespace bridle {
 
-/// Protocol version this header was generated for (`-protocol-version` 0.5).
+/// Protocol version this header was generated for (`-protocol-version` 0.6).
 static constexpr uint8_t PROTO_MAJOR = 0;
-static constexpr uint8_t PROTO_MINOR = 5;
+static constexpr uint8_t PROTO_MINOR = 6;
 
 /// The largest decoded message: msg_type, seq, body and CRC.
 static constexpr size_t MAX_DECODED_BYTES = 255;
@@ -201,7 +201,7 @@ enum class InfoId : uint8_t {
   BOARD = 0x02,  ///< ASCII
   RADIO = 0x03,  ///< Radio descriptor, one TLV per radio (layout in the table above)
   RX_QUEUE_DEPTH = 0x04,  ///< u8, the event entries the co-processor keeps for `frame_start`, `rx`, `rx_abort`, `log` and `rx_overflow`; replies use entries reserved besides
-  RESET_CAUSE = 0x05,  ///< u8: 0 power-on, 1 pin, 2 watchdog, 3 soft, 4 brown-out
+  RESET_CAUSE = 0x05,  ///< u8: 0 power-on, 1 pin, 2 watchdog, 3 soft, 4 brown-out, 5 link takeover
 };
 
 /// .ksy enum `phy_profile`.
@@ -288,6 +288,7 @@ enum class ResetCause : uint8_t {
   WATCHDOG = 0x02,
   SOFT = 0x03,
   BROWN_OUT = 0x04,
+  LINK_TAKEOVER = 0x05,
 };
 
 /// .ksy enum `log_level`.

@@ -4,7 +4,7 @@
 
 ## Context
 
-The Bridle protocol is specified and released from its own repository, [laberning/bridle](https://github.com/laberning/bridle) ([specification](https://github.com/laberning/bridle/blob/bridle-v0.5.0/README.md)): prose, byte
+The Bridle protocol is specified and released from its own repository, [laberning/bridle](https://github.com/laberning/bridle) ([specification](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md)): prose, byte
 layout, vectors, scenarios, tools, and per release the generated C++ headers and a Python wheel. Kite implements
 the protocol and must test against exactly the published bytes, and a protocol change has to reach Kite without
 being edited twice.

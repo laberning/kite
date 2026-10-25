@@ -17,8 +17,12 @@ namespace kite::ports::nrf52840 {
 /// open (DTR low) write() takes nothing and returns 0, so what the core has staged, the `ready` of a
 /// boot first of all, waits for the host, and the events queue up as the core's drop rules say.
 ///
+/// The host closing the port drops DTR and RTS together, which take_closed() reports (spec §2.1). DTR low with RTS
+/// still high is a host that keeps the port open but has stopped reading (the conformance runner's hold, checks C10
+/// and C16): write() takes nothing, and the claim stays.
+///
 /// The caller starts the port with `Serial.begin()` before the first read() or write(), and calls
-/// read() every pass of the main loop, which is what follows DTR.
+/// read() every pass of the main loop, which is what follows DTR and RTS.
 class UsbLink final : public hal::LinkHal {
  public:
   /// How long the host must have had the port open (DTR high) before write() takes a byte, in ms.
@@ -29,18 +33,24 @@ class UsbLink final : public hal::LinkHal {
   /// True once each time a host has had the port open for OPEN_SETTLE_MS (DTR high that long without
   /// a break); the core then stages the boot `ready` again for a host that has not spoken yet.
   bool take_opened() override;
+  /// True once each time a port that was open is closed (DTR and RTS both low); the core then releases the host link
+  /// if this was it.
+  bool take_closed() override;
   /// True when the port's transmit FIFO is empty, so the bytes write() took are with the USB hardware (the
   /// host may still have to poll them). The build needs the FIFO size (`CFG_TUD_CDC_TX_BUFSIZE`).
   [[nodiscard]] bool tx_idle() const override;
 
  private:
-  /// Follows DTR: the time it went high, whether the port counts as open, and the pending open event.
+  /// Follows DTR and RTS: the time DTR went high, whether the port counts as open, and the pending open and close
+  /// events.
   void track_();
 
   bool dtr_high_{false};        ///< DTR is high.
   uint32_t dtr_since_ms_{0};    ///< `millis()` when DTR went high; meaningful while @ref dtr_high_.
   bool open_{false};            ///< DTR has been high for OPEN_SETTLE_MS: writes are accepted.
   bool opened_pending_{false};  ///< The port became open and take_opened() has not reported it.
+  bool connected_{false};       ///< The port has been open since it was last closed: a close is reported once.
+  bool closed_pending_{false};  ///< The port was closed (DTR and RTS low) and take_closed() has not reported it.
 };
 
 }  // namespace kite::ports::nrf52840

@@ -167,10 +167,13 @@ sim:
 
 # The Bridle conformance runner (`bridle-conformance`) drives the simulator through every check and scenario, and the
 # result must be exactly the expected one (a check that turns into a skip fails); the trace it
-# leaves is then checked against every rule a trace can show.
+# leaves is then checked against every rule a trace can show, except `heartbeat`: check C14 leaves the host link
+# silent for over 60 s on purpose, to see it expire (spec §2.1), and the runner is the one host whose trace may.
 conformance-sim: sim tools
 	$(TOOLS_VENV)/bin/bridle-conformance --expect tests/conformance_sim_expected.txt --sim $(SIM_BIN) --trace $(SIM_TRACE)
-	$(TOOLS_VENV)/bin/bridle-session check $(SIM_TRACE)
+	@out=$$($(TOOLS_VENV)/bin/bridle-session check $(SIM_TRACE) || true); \
+	  bad=$$(printf '%s\n' "$$out" | grep -v '^ok: ' | grep -v ': heartbeat: ' || true); \
+	  printf '%s\n' "$$out"; [ -z "$$bad" ] || { echo "conformance-sim: the trace breaks a rule other than heartbeat" >&2; exit 1; }
 
 
 # The recorded host sessions (tests/corpus/sessions/) must match the schema and their own hex, then are replayed into the simulator.

@@ -85,6 +85,15 @@ TEST(ControlParse, HoldTakesALinkOnOrOffAndABufferSize) {
   EXPECT_FALSE(parsed("hold 0 off").on);
 }
 
+TEST(ControlParse, LinkCloseAndOpenTakeTheUsbLikeLink) {
+  EXPECT_EQ(parsed("link_close 1").kind, Request::Kind::LINK_CLOSE);
+  EXPECT_EQ(parsed("link_open 1").kind, Request::Kind::LINK_OPEN);
+  EXPECT_EQ(parsed("link_open 1").link, 1U);
+  EXPECT_NE(refusal("link_close 0").find("no DTR"), std::string::npos) << "link 0 is UART-like";
+  EXPECT_NE(refusal("link_open 2").find("link 0 or 1"), std::string::npos);
+  EXPECT_NE(refusal("link_close").find("argument"), std::string::npos);
+}
+
 TEST(ControlParse, AirTakesTheFrameAsAFlatJsonObject) {
   const Request request =
       parsed(R"(air {"freq_hz":2450000000,"t_us":1234,"psdu_hex":"01696f0a","fcs":"bad","sfd":167,"level_dbm":-45})");
@@ -301,6 +310,29 @@ TEST_F(ControlTest, HoldWithdrawsTheHostAndReleaseDeliversWhatWaited) {
   EXPECT_TRUE(has(released[0], "8002"
                                "02"))
       << released[0];  // counter 2, cmd_seq 2
+}
+
+TEST_F(ControlTest, LinkCloseReleasesTheUsbClaimAndLinkOpenWithNoHostLinkRestagesTheBootReady) {
+  control.handle("now");
+  const auto closed = control.handle("link_close 1");
+  EXPECT_EQ(closed.back(), "ok");
+  auto reopened = control.handle("link_open 1");
+  ASSERT_EQ(starting(reopened, "frame 1 ").size(), 1U) << joined(reopened);  // no host link chosen yet: ready again
+  send(1, MsgType::HELLO, 1);
+  control.handle("advance 1");
+  control.handle("link_close 1");  // the host link is released
+  send(0, MsgType::GET_STATS, 2, {0});
+  const auto refused = control.handle("advance 1");
+  EXPECT_TRUE(has(joined(refused), "frame 0 ")) << "a command other than hello is still refused (link_in_use)";
+  send(0, MsgType::HELLO, 3);
+  const auto taken = control.handle("advance 1");
+  EXPECT_EQ(starting(taken, "frame 0 ").size(), 1U) << "the ready of the takeover, on the new link";
+}
+
+TEST_F(ControlTest, LinkCloseOnTheUartLikeLinkIsRefusedWithOneErrorLine) {
+  const auto reply = control.handle("link_close 0");
+  ASSERT_EQ(reply.size(), 1U);
+  EXPECT_TRUE(has(reply[0], "error "));
 }
 
 TEST_F(ControlTest, AirLogListsTheFramesTheDeviceTransmitted) {

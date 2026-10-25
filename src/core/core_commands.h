@@ -100,6 +100,10 @@ class RadioCommands {
   virtual void set_test_fcs_xor(uint8_t radio, uint16_t mask) = 0;
   /// Sets the device-wide `event_mask` (only the defined bits).
   virtual void set_event_mask(uint8_t mask) = 0;
+  /// Takes the protocol state back to what a boot leaves (spec §2.1, host link takeover and release): a
+  /// transmission in progress stops without a `tx_done`, every radio is idle and unconfigured, and
+  /// `event_mask` is back at its boot value. The event queue and the counters are not this call's.
+  virtual void reset_protocol_state() = 0;
 
   // === Commands ===
 

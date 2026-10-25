@@ -23,7 +23,32 @@ void SimLink::deliver_(const uint8_t *bytes, size_t length) {
   output_.back().bytes.insert(output_.back().bytes.end(), bytes, bytes + length);
 }
 
+bool SimLink::take_opened() {
+  const bool opened = opened_pending_;
+  opened_pending_ = false;
+  return opened;
+}
+
+bool SimLink::take_closed() {
+  const bool closed = closed_pending_;
+  closed_pending_ = false;
+  return closed;
+}
+
+void SimLink::close_port() {
+  port_closed_ = true;
+  closed_pending_ = true;
+  opened_pending_ = false;
+}
+
+void SimLink::open_port() {
+  port_closed_ = false;
+  opened_pending_ = true;
+}
+
 size_t SimLink::write(const uint8_t *data, size_t length) {
+  if (port_closed_)
+    return 0;  // nobody has the port open: nothing is accepted, as a USB port with DTR low
   if (length != 0)
     tx_free_us_ = clock_.now_us() + tx_time_us_;
   if (!held_) {
@@ -54,6 +79,7 @@ std::vector<SimLink::Chunk> SimLink::take_output() {
 
 void SimLink::reboot() {
   held_ = false;
+  port_closed_ = opened_pending_ = closed_pending_ = false;
   inbound_.clear();
   held_bytes_.clear();
   tx_free_us_ = 0;
@@ -61,6 +87,7 @@ void SimLink::reboot() {
 
 void SimLink::reset() {
   held_ = false;
+  port_closed_ = opened_pending_ = closed_pending_ = false;
   inbound_.clear();
   held_bytes_.clear();
   output_.clear();
