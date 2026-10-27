@@ -431,7 +431,8 @@ void RadioSx1262::handle_edge_(uint32_t t_us) {
     in_frame_ = true;
     const uint32_t deadline =
         core::gfsk::rx_end_deadline_us(sync_us_, config_.rx_len, config_.bitrate_bps, m::RX_END_MARGIN_US);
-    to_core_([&](hal::CoreEvents &events) { events.on_frame_start(index_, sync_us_, deadline); });
+    // No length field on gfsk_raw: the core's rx_min_psdu never applies.
+    to_core_([&](hal::CoreEvents &events) { events.on_frame_start(index_, sync_us_, deadline, 0); });
   }
   // The edge is the end of the capture only when RxDone raised it: with the preamble or sync word in the same
   // read, DIO1 rose earlier and this read is just the first time the port looked.

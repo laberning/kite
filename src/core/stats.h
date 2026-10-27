@@ -22,14 +22,15 @@ struct Stats {
   uint32_t tx_err{0};       ///< A `tx` ended in `error` after it was accepted (`channel_busy`, `radio_fault`).
   uint32_t link_err{0};     ///< A frame on a host link had a bad COBS encoding, CRC or length (spec §2.2).
   uint32_t log_dropped{0};  ///< A `log` event was dropped to keep room for others (spec §6).
+  uint32_t rx_short{0};     ///< A frame below the radio's `rx_min_psdu` was dropped without an event (spec §4).
 
   /// Number of counters on the wire, `uptime_ms` included.
-  static constexpr size_t WIRE_COUNTERS = 9;
+  static constexpr size_t WIRE_COUNTERS = 10;
   /// Bytes of the counter list in a `stats` body.
   static constexpr size_t WIRE_BYTES = WIRE_COUNTERS * sizeof(uint32_t);
 
   /// Writes the counters little-endian in the `.ksy` order (rx_ok, rx_crc_err, rx_abort,
-  /// rx_overflow, tx_ok, tx_err, link_err, uptime_ms, log_dropped) to @p out.
+  /// rx_overflow, tx_ok, tx_err, link_err, uptime_ms, log_dropped, rx_short) to @p out.
   /// @param uptime_ms milliseconds since boot; a time, not a counter, so it is never reset.
   void encode(uint32_t uptime_ms, uint8_t (&out)[WIRE_BYTES]) const;
 

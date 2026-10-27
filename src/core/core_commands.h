@@ -44,8 +44,11 @@ struct GfskParams {
 struct RadioConfig {
   bool profile_set{false};                                                ///< `phy_profile` was set since boot.
   bridle::PhyProfile profile{bridle::PhyProfile::IEEE802154_OQPSK_250K};  ///< Valid with @ref profile_set.
-  bool sfd_set{false};     ///< `sfd` was set since the profile (802.15.4 only).
-  uint8_t sfd{0};          ///< The start-of-frame delimiter, valid with @ref sfd_set.
+  bool sfd_set{false};  ///< `sfd` was set since the profile (802.15.4 only).
+  uint8_t sfd{0};       ///< The start-of-frame delimiter, valid with @ref sfd_set.
+  /// The smallest PHR length, FCS included, a received frame may announce and still be reported
+  /// (`rx_min_psdu`, 802.15.4 only); 0 reports every frame. Back at 0 after `phy_profile`.
+  uint8_t rx_min_psdu{0};
   int8_t tx_power_dbm{0};  ///< The applied TX power.
   GfskParams gfsk;         ///< The gfsk_raw params, meaningful when @ref profile is `gfsk_raw`.
   /// True when every param the profile requires before `tx`/`rx_on` is set (spec §4): the SFD on
@@ -87,6 +90,8 @@ class RadioCommands {
   virtual void set_profile(uint8_t radio, bridle::PhyProfile profile) = 0;
   /// Sets `sfd` on @p radio.
   virtual void set_sfd(uint8_t radio, uint8_t sfd) = 0;
+  /// Sets `rx_min_psdu` on @p radio (802.15.4; the dispatcher has checked the range).
+  virtual void set_rx_min_psdu(uint8_t radio, uint8_t min_psdu) = 0;
   /// Checks the `gfsk_raw` params @p wanted for @p radio without changing anything: the dispatcher has
   /// checked every range of spec §4, and this asks the radio's port whether the chip can do the values.
   /// @param[out] applied @p wanted with the port's `rx_bw_hz`.

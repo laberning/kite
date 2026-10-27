@@ -21,6 +21,7 @@ C7 PASS
 C13 PASS
 C15 PASS
 C18 PASS
+C19 PASS
 F1 PASS
 F2 PASS
 F3 PASS
@@ -36,6 +37,8 @@ scenario retune_deferred_during_frame PASS
 scenario retune_forced_during_frame PASS
 scenario idle_drops_a_frame_in_progress PASS
 scenario scan_catches_short_train_then_resumes PASS
+scenario short_frames_below_rx_min_psdu_are_dropped PASS
+scenario short_frame_with_bad_fcs_is_dropped PASS
 scenario short_strobe_slot_times PASS
 scenario tx_while_transmitting_is_busy PASS
 scenario tx_cca_busy_then_clear PASS

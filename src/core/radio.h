@@ -53,6 +53,11 @@ namespace kite::core {
 /// **Strobes.** A `tx` with a strobe is handed to a Strobe, which sends the strobe frames and then
 /// the main frame; the radio is in Tx throughout and answers with one `tx_done` for the main frame.
 ///
+/// **Short frames** (spec §4 `rx_min_psdu`). The PHR length is known at the SFD. A frame below the
+/// threshold is counted in `rx_short` there and then reported nowhere: no `frame_start`, `rx`,
+/// `rx_abort` (an end, an abort or a timeout of that frame is silent) and no INFO line. It is still a
+/// frame in every other respect: it holds a retune, and its end starts or restarts the scan's hold.
+///
 /// **What the host sees.** `frame_start`, CRC-bad `rx` and `rx_abort` are queued only when enabled
 /// in `event_mask`. The counters in Stats count regardless. An `idle` that arrives mid-frame drops
 /// that frame without an event: none of the abort reasons describes it.
@@ -86,6 +91,8 @@ class Radio : private Scan::Listener {
   void set_profile(bridle::PhyProfile profile);
   /// Sets the SFD.
   void set_sfd(uint8_t sfd);
+  /// Sets `rx_min_psdu`: frames announcing a shorter PHR length are dropped without an event.
+  void set_rx_min_psdu(uint8_t min_psdu);
   /// Asks the port whether it can do the `gfsk_raw` params @p wanted, without changing anything.
   /// @param[out] applied what the port would apply.
   [[nodiscard]] bool check_gfsk(const GfskParams &wanted, GfskParams &applied) const;
@@ -114,13 +121,13 @@ class Radio : private Scan::Listener {
 
   // === Events from the RadioHal ===
 
-  void on_preamble(uint32_t t_us);                               ///< See hal::CoreEvents.
-  void on_frame_start(uint32_t t_us, uint32_t end_deadline_us);  ///< See hal::CoreEvents.
-  void on_frame_end(const hal::RxFrame &frame);                  ///< See hal::CoreEvents.
-  void on_rx_abort(uint32_t t_us, uint8_t reason);               ///< See hal::CoreEvents.
-  void on_tx_frame_done(uint32_t start_us, uint32_t end_us);     ///< See hal::CoreEvents.
-  void on_tx_busy(int8_t energy_dbm);                            ///< See hal::CoreEvents.
-  void on_radio_fault(uint16_t code);                            ///< See hal::CoreEvents.
+  void on_preamble(uint32_t t_us);                                                 ///< See hal::CoreEvents.
+  void on_frame_start(uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len);  ///< See hal::CoreEvents.
+  void on_frame_end(const hal::RxFrame &frame);                                    ///< See hal::CoreEvents.
+  void on_rx_abort(uint32_t t_us, uint8_t reason);                                 ///< See hal::CoreEvents.
+  void on_tx_frame_done(uint32_t start_us, uint32_t end_us);                       ///< See hal::CoreEvents.
+  void on_tx_busy(int8_t energy_dbm);                                              ///< See hal::CoreEvents.
+  void on_radio_fault(uint16_t code);                                              ///< See hal::CoreEvents.
 
   /// Stops everything and forgets pending work (after a reboot or a profile change).
   void reset();
@@ -181,12 +188,16 @@ class Radio : private Scan::Listener {
   [[nodiscard]] bool frame_arriving() const override { return receiving_; }
   void scan_hop(uint32_t freq_hz) override;
 
-  uint8_t index_;                            ///< The number the host knows this radio by.
-  hal::RadioHal &hal_;                       ///< The chip.
-  Env env_;                                  ///< Shared collaborators.
-  RadioConfig config_;                       ///< Params set so far.
-  Mode mode_{Mode::IDLE};                    ///< Idle, listening or transmitting.
-  bool receiving_{false};                    ///< A frame is arriving (Rx only): a preamble or sync word was seen.
+  uint8_t index_;          ///< The number the host knows this radio by.
+  hal::RadioHal &hal_;     ///< The chip.
+  Env env_;                ///< Shared collaborators.
+  RadioConfig config_;     ///< Params set so far.
+  Mode mode_{Mode::IDLE};  ///< Idle, listening or transmitting.
+  bool receiving_{false};  ///< A frame is arriving (Rx only): a preamble or sync word was seen.
+  /// The arriving frame announced fewer bytes than `rx_min_psdu`: it is followed (the retune guard, the
+  /// scan hold and the end timer treat it as any frame) but produces no `rx`, `rx_abort` or counter but
+  /// `rx_short`. Cleared with the frame.
+  bool dropped_{false};
   bool awaiting_sync_{false};                ///< Receiving, and only a preamble was seen so far (gfsk_raw).
   uint32_t freq_hz_;                         ///< The current frequency, in Hz.
   uint32_t frame_freq_hz_{0};                ///< The frequency the arriving frame started on.

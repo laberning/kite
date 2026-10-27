@@ -62,6 +62,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   [[nodiscard]] uint8_t event_mask() const override { return event_mask_; }
   void set_profile(uint8_t radio, bridle::PhyProfile profile) override;
   void set_sfd(uint8_t radio, uint8_t sfd) override;
+  void set_rx_min_psdu(uint8_t radio, uint8_t min_psdu) override;
   [[nodiscard]] bool check_gfsk(uint8_t radio, const GfskParams &wanted, GfskParams &applied) const override;
   void set_gfsk(uint8_t radio, const GfskParams &applied) override;
   int8_t set_tx_power(uint8_t radio, int8_t requested_dbm) override;
@@ -76,7 +77,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
 
   // === hal::CoreEvents ===
   void on_preamble(uint8_t radio, uint32_t t_us) override;
-  void on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us) override;
+  void on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) override;
   void on_frame_end(uint8_t radio, const hal::RxFrame &frame) override;
   void on_rx_abort(uint8_t radio, uint32_t t_us, uint8_t reason) override;
   void on_tx_frame_done(uint8_t radio, uint32_t start_us, uint32_t end_us) override;

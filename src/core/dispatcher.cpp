@@ -12,6 +12,7 @@
 #include "core/strobe.h"
 #include "core/time.h"
 
+#include <cstdint>
 #include <cstring>
 
 namespace kite::core {
@@ -60,6 +61,21 @@ bool byte_value(const codec::Tlv &tlv, uint8_t &out) {
   if (tlv.len != 1)
     return false;
   out = tlv.value[0];
+  return true;
+}
+
+/// Reads the one-byte 802.15.4 param @p tlv into @p value: `unsupported` on another profile (spec §4), `param_range`
+/// for another length or a value above @p max. @return false with the error in @p code.
+bool ieee802154_byte_param(bridle::PhyProfile profile, const codec::Tlv &tlv, uint32_t max, uint8_t &value,
+                           ErrorCode &code) {
+  if (profile != bridle::PhyProfile::IEEE802154_OQPSK_250K) {
+    code = ErrorCode::UNSUPPORTED;
+    return false;
+  }
+  if (!byte_value(tlv, value) || value > max) {
+    code = ErrorCode::PARAM_RANGE;
+    return false;
+  }
   return true;
 }
 
@@ -358,21 +374,22 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
       staged.profile_present = true;
       staged.profile = static_cast<bridle::PhyProfile>(value);
       staged.sfd_touched = false;
+      staged.min_psdu_touched = false;
       staged.gfsk = GfskParams{};
       staged.gfsk_touched = false;
       return true;
     }
     case bridle::ParamId::SFD:
-      if (profile != bridle::PhyProfile::IEEE802154_OQPSK_250K) {
-        code = ErrorCode::UNSUPPORTED;
+      if (!ieee802154_byte_param(profile, tlv, UINT8_MAX, value, code))
         return false;
-      }
-      if (!byte_value(tlv, value)) {
-        code = ErrorCode::PARAM_RANGE;
-        return false;
-      }
       staged.sfd_touched = true;
       staged.sfd = value;
+      return true;
+    case bridle::ParamId::RX_MIN_PSDU:  // 0 reports every frame; the largest PHR length is the top
+      if (!ieee802154_byte_param(profile, tlv, ieee802154::MAX_PSDU, value, code))
+        return false;
+      staged.min_psdu_touched = true;
+      staged.min_psdu = value;
       return true;
     case bridle::ParamId::TX_POWER_DBM:
       if (!byte_value(tlv, value)) {
@@ -458,6 +475,8 @@ void Dispatcher::apply_staged_(uint8_t seq, const codec::SetParams &body, const 
       radios_.set_profile(body.radio, staged.profile);
     if (staged.sfd_touched)
       radios_.set_sfd(body.radio, staged.sfd);
+    if (staged.min_psdu_touched)
+      radios_.set_rx_min_psdu(body.radio, staged.min_psdu);
     if (staged.gfsk_touched)
       radios_.set_gfsk(body.radio, staged.applied);
     if (staged.power_touched)

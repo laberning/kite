@@ -31,7 +31,7 @@ simulated clock.
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
@@ -46,6 +46,7 @@ check's pass criterion; they cover what a check cannot observe.
 | C14 (two links) | yes, on the simulator's second link | host link tests |
 | C15 (clear-channel check) | yes | radio tests |
 | C12 (codec) | offline, in the runner | codec tests, against the generated vector header |
+| C19 (short frames) and the short-frame scenarios | yes: a strobe of 510 short frames and the bad-FCS scenario | radio tests: a frame below `rx_min_psdu` raises no event and counts in `rx_short`, and still holds a retune and restarts the scan hold; dispatcher tests: range, `unsupported` on `gfsk_raw`, reset by `phy_profile`; simulated radio tests: the PHR length reaches `on_frame_start` |
 | C18 (single-radio activity) | yes: scenario `single_radio_activity` on the dual-band simulator | core tests: a command to one radio idles the other, and the radio addressed last receives |
 | F1 (modem params) | yes (link only) | dispatcher tests: the setup vector, every range, `unsupported` on the wrong profile; model tests of the register values |
 | F2, F3 (TX bytes, preamble) and the `gfsk_raw` transmit scenario | yes, on the simulated air | SX1262 model tests (the packet params count the preamble in bits); a white-box test of a 4096-byte preamble's airtime |
@@ -111,7 +112,7 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
@@ -304,7 +305,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 

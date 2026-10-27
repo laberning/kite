@@ -54,7 +54,10 @@ class CoreEvents {
   ///        open then is aborted (`no_end_after_sync`). The port computes it from its profile's
   ///        length rule (core::ieee802154::rx_end_deadline_us(), core::gfsk::rx_end_deadline_us()), so
   ///        the core names no profile's airtime.
-  virtual void on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us) = 0;
+  /// @param psdu_len the length the PHR announced, FCS included (802.15.4); 0 for a profile whose frames
+  ///        carry no length field (`gfsk_raw`). The core decides from it whether to report the frame
+  ///        (`rx_min_psdu`), so a port only passes what it read.
+  virtual void on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) = 0;
 
   /// A frame ended: FCS good or bad. Called once per frame the core was told started, unless the
   /// core aborted it by retuning or transmitting.

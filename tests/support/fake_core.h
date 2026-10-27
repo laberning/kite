@@ -48,6 +48,7 @@ class FakeCore : public core::RadioCommands {
     configs[r].profile_set = true;
     configs[r].profile = p;
     configs[r].sfd_set = false;
+    configs[r].rx_min_psdu = 0;
     calls.push_back("set_profile " + std::to_string(r) + " " + std::to_string(static_cast<int>(p)));
   }
   void set_sfd(uint8_t r, uint8_t sfd) override {
@@ -56,6 +57,10 @@ class FakeCore : public core::RadioCommands {
     if (configs[r].configured())
       states[r] = core::RadioState::IDLE;
     calls.push_back("set_sfd " + std::to_string(r) + " " + std::to_string(sfd));
+  }
+  void set_rx_min_psdu(uint8_t r, uint8_t min_psdu) override {
+    configs[r].rx_min_psdu = min_psdu;
+    calls.push_back("set_rx_min_psdu " + std::to_string(r) + " " + std::to_string(min_psdu));
   }
   /// Accepts every value, rounding the bandwidth up by @ref gfsk_bandwidth_rounding_hz, unless @ref refuse_gfsk.
   [[nodiscard]] bool check_gfsk(uint8_t /*r*/, const core::GfskParams &wanted,

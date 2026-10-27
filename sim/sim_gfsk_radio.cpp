@@ -80,7 +80,8 @@ void SimGfskRadio::on_air_sync(const SimAir::Frame &frame) {
   const auto sync_us = static_cast<uint32_t>(frame.sync_us);
   events_->on_frame_start(
       index_, sync_us,
-      core::gfsk::rx_end_deadline_us(sync_us, config_.rx_len, config_.bitrate_bps, models::sx1262::RX_END_MARGIN_US));
+      core::gfsk::rx_end_deadline_us(sync_us, config_.rx_len, config_.bitrate_bps, models::sx1262::RX_END_MARGIN_US),
+      0);  // no length field
   // The chip raises RxDone when `rx_len` bytes have arrived after the sync word, whatever the frame holds.
   const uint64_t done = frame.sync_us + core::gfsk::bytes_us(config_.rx_len, config_.bitrate_bps);
   capture_event_ = clock_.at(done, [this, frame] {

@@ -56,6 +56,7 @@ RadioState KiteCore::state(uint8_t radio) const { return radio_(radio).state(); 
 
 void KiteCore::set_profile(uint8_t radio, bridle::PhyProfile profile) { radio_(radio).set_profile(profile); }
 void KiteCore::set_sfd(uint8_t radio, uint8_t sfd) { radio_(radio).set_sfd(sfd); }
+void KiteCore::set_rx_min_psdu(uint8_t radio, uint8_t min_psdu) { radio_(radio).set_rx_min_psdu(min_psdu); }
 bool KiteCore::check_gfsk(uint8_t radio, const GfskParams &wanted, GfskParams &applied) const {
   return radio_(radio).check_gfsk(wanted, applied);
 }
@@ -103,8 +104,8 @@ int8_t KiteCore::rssi(uint8_t radio) { return radio_(radio).rssi(); }
 // === Events from the radios ===
 
 void KiteCore::on_preamble(uint8_t radio, uint32_t t_us) { radio_(radio).on_preamble(t_us); }
-void KiteCore::on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us) {
-  radio_(radio).on_frame_start(t_us, end_deadline_us);
+void KiteCore::on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) {
+  radio_(radio).on_frame_start(t_us, end_deadline_us, psdu_len);
 }
 void KiteCore::on_frame_end(uint8_t radio, const hal::RxFrame &frame) { radio_(radio).on_frame_end(frame); }
 void KiteCore::on_rx_abort(uint8_t radio, uint32_t t_us, uint8_t reason) { radio_(radio).on_rx_abort(t_us, reason); }

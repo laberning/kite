@@ -91,7 +91,7 @@ TEST_F(KiteCoreTest, EventMask_StartsClearAndIsSharedByTheRadios) {
   EXPECT_EQ(core.event_mask(), 0);
   core.set_event_mask(::bridle::event_mask::FRAME_START);
   core.rx_on(1, CH20, false);
-  chip1.events()->on_frame_start(1, 100, ieee802154::rx_end_deadline_us(100, 16));
+  chip1.events()->on_frame_start(1, 100, ieee802154::rx_end_deadline_us(100, 16), 16);
   EXPECT_EQ(core.queue().size(), 1U);
 }
 
@@ -209,7 +209,7 @@ TEST_F(KiteCoreTest, Events_ReachTheRadioTheyNameAndCarryItsIndex) {
   frame.psdu = psdu;
   frame.len = sizeof(psdu);
   frame.crc = ::bridle::CrcState::OK;
-  chip1.events()->on_frame_start(1, 400, ieee802154::rx_end_deadline_us(400, 4));
+  chip1.events()->on_frame_start(1, 400, ieee802154::rx_end_deadline_us(400, 4), 4);
   chip1.events()->on_frame_end(1, frame);
   EXPECT_EQ(core.state(0), RadioState::IDLE);
 
@@ -236,7 +236,7 @@ TEST_F(KiteCoreTest, Events_AbortsFaultsAndTheLevelReachTheRadioThatOwnsThem) {
   core.rx_on(1, io868::CH2, false);
   chip1.rssi_dbm_ = -71;
   EXPECT_EQ(core.rssi(1), -71);  // asked of the radio that listens, answered by its chip
-  chip1.events()->on_frame_start(1, 100, ieee802154::rx_end_deadline_us(100, 16));
+  chip1.events()->on_frame_start(1, 100, ieee802154::rx_end_deadline_us(100, 16), 16);
   chip1.events()->on_rx_abort(1, 200, static_cast<uint8_t>(::bridle::RxAbortReason::BAD_PHR));
   EXPECT_EQ(core.stats().rx_abort, 1U);
   core.tx(0, 5, make_tx(0));
@@ -274,7 +274,7 @@ TEST_F(KiteCoreTest, Poll_AnswersCommandsAndForwardsReceivedFramesInOrder) {
   rx.psdu = psdu;
   rx.len = sizeof(psdu);
   rx.crc = ::bridle::CrcState::OK;
-  chip0.events()->on_frame_start(0, 600, ieee802154::rx_end_deadline_us(600, 3));
+  chip0.events()->on_frame_start(0, 600, ieee802154::rx_end_deadline_us(600, 3), 3);
   chip0.events()->on_frame_end(0, rx);
   core.poll();
 

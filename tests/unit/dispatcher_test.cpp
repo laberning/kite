@@ -687,9 +687,75 @@ TEST_F(DispatcherTest, ProfileParamsOfOtherProfilesAreUnsupported) {
   }
 }
 
-TEST_F(DispatcherTest, TheRetiredTxPreambleBytesIdIsUnsupported) {
-  const auto replies = send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{0x0F, {8, 0}}}));
+TEST_F(DispatcherTest, AnIdBeyondTheDefinedOnesIsUnsupported) {
+  const auto replies = send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{0x10, {8, 0}}}));
   EXPECT_EQ(refusal_of(replies).code, static_cast<uint8_t>(ErrorCode::UNSUPPORTED));
+}
+
+TEST_F(DispatcherTest, RxMinPsduIsAppliedEchoedAndRangeChecked) {
+  const auto id = static_cast<uint8_t>(ParamId::RX_MIN_PSDU);
+  const auto ok = send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{id, {6}}}));
+  ASSERT_EQ(ok.size(), 1U);
+  ASSERT_EQ(ok[0].msg_type, static_cast<uint8_t>(MsgType::PARAMS_ACK));
+  codec::ParamsAck ack;
+  ASSERT_TRUE(decode_body(ok[0], ack));
+  size_t offset = 0;
+  codec::Tlv tlv;
+  ASSERT_TRUE(ack.applied.next(offset, tlv));
+  EXPECT_EQ(tlv.id, id);
+  EXPECT_EQ(tlv.value[0], 6);
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 6);
+  EXPECT_EQ(send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{id, {127}}})).size(), 1U);
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 127) << "127, the largest PHR length, is allowed";
+  const codec::Error range =
+      refusal_of(send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{id, {128}}})));
+  EXPECT_EQ(range.code, static_cast<uint8_t>(ErrorCode::PARAM_RANGE));
+  EXPECT_EQ(range.detail, id);
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 127) << "a refusal changes nothing";
+  const codec::Error length =
+      refusal_of(send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{id, {1, 2}}})));
+  EXPECT_EQ(length.code, static_cast<uint8_t>(ErrorCode::PARAM_RANGE));
+}
+
+TEST_F(DispatcherTest, TheSpecVectorWithRxMinPsduIsAcceptedAndEchoed) {
+  const auto replies = send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), vector_body("set_params_io2g4_min_psdu"));
+  ASSERT_EQ(replies.size(), 1U);
+  ASSERT_EQ(replies[0].msg_type, static_cast<uint8_t>(MsgType::PARAMS_ACK));
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 6);
+  EXPECT_EQ(core.configs[0].sfd, 0x56);
+  codec::ParamsAck ack;
+  ASSERT_TRUE(decode_body(replies[0], ack));
+  size_t offset = 0;
+  codec::Tlv tlv;
+  bool echoed = false;
+  while (ack.applied.next(offset, tlv))
+    echoed |= tlv.id == static_cast<uint8_t>(ParamId::RX_MIN_PSDU) && tlv.len == 1 && tlv.value[0] == 6;
+  EXPECT_TRUE(echoed);
+}
+
+TEST_F(DispatcherTest, ARangeErrorOfRxMinPsduRefusesTheWholeCommand) {
+  const auto replies = send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS),
+                                params_body(0, {{static_cast<uint8_t>(ParamId::RX_MIN_PSDU), {6}},
+                                                {static_cast<uint8_t>(ParamId::SFD), {0x56}},
+                                                {static_cast<uint8_t>(ParamId::RX_MIN_PSDU), {200}}}));
+  EXPECT_EQ(refusal_of(replies).code, static_cast<uint8_t>(ErrorCode::PARAM_RANGE));
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 0);
+  EXPECT_FALSE(core.configs[0].sfd_set);
+}
+
+TEST_F(DispatcherTest, PhyProfileResetsRxMinPsduAndALaterTlvSetsItAgain) {
+  const auto id = static_cast<uint8_t>(ParamId::RX_MIN_PSDU);
+  ASSERT_EQ(send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{id, {6}}})).size(), 1U);
+  ASSERT_EQ(send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS),
+                     params_body(0, {{static_cast<uint8_t>(ParamId::PHY_PROFILE), {0}}}))
+                .size(),
+            1U);
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 0);
+  ASSERT_EQ(send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS),
+                     params_body(0, {{static_cast<uint8_t>(ParamId::PHY_PROFILE), {0}}, {id, {6}}}))
+                .size(),
+            1U);
+  EXPECT_EQ(core.configs[0].rx_min_psdu, 6) << "the profile resets first, the later TLV then sets";
 }
 
 TEST_F(DispatcherTest, WrongLengthValueIsParamRange) {
@@ -1116,6 +1182,13 @@ TEST_F(GfskDispatcherTest, ParamsOfTheOtherProfileAreUnsupported) {
                "gfsk param on 802.15.4");
   const auto sfd = set({tlv(ParamId::PHY_PROFILE, {1}), tlv(ParamId::SFD, {0x56})});
   expect_error({sfd[0]}, ErrorCode::UNSUPPORTED, static_cast<uint8_t>(ParamId::SFD), "sfd on gfsk_raw");
+}
+
+TEST_F(GfskDispatcherTest, RxMinPsduIsUnsupportedOnAGfskRawRadio) {
+  const auto replies = set({tlv(ParamId::PHY_PROFILE, {1}), tlv(ParamId::RX_MIN_PSDU, {6})});
+  expect_error({replies[0]}, ErrorCode::UNSUPPORTED, static_cast<uint8_t>(ParamId::RX_MIN_PSDU),
+               "rx_min_psdu on gfsk_raw");
+  EXPECT_EQ(core.configs[GFSK].rx_min_psdu, 0);
 }
 
 TEST_F(GfskDispatcherTest, TestFcsXorNeedsAnIeee802154RadioToCorrupt) {

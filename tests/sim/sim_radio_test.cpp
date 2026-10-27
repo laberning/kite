@@ -199,6 +199,18 @@ TEST_F(SimRadioTest, ATruncatedFrameStartsButNeverEnds) {
   EXPECT_TRUE(events.ends.empty());
 }
 
+TEST_F(SimRadioTest, TheFrameStartCarriesTheLengthTheFrameAnnounces) {
+  radio.receive(CH20);
+  send(CH20, 1000);  // a 14-byte payload and its FCS
+  SimAir::Frame f = SimAir::peer_frame(CH20, 5000, PSDU14);
+  f.announced_len = 40;  // the PHR, not the bytes that went out
+  air.add_frame(f);
+  clock.advance_to(20000);
+  ASSERT_EQ(events.start_lengths.size(), 2U);
+  EXPECT_EQ(events.start_lengths[0], PSDU14.size() + kite::core::ieee802154::FCS_LEN);
+  EXPECT_EQ(events.start_lengths[1], 40);
+}
+
 TEST_F(SimRadioTest, AFrameEndingLeavesTheRadioListeningForTheNext) {
   radio.receive(CH20);
   send(CH20, 1000);

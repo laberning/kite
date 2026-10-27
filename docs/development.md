@@ -197,7 +197,7 @@ git tag v0.6.0 && git push origin v0.6.0
 of every file. Take a newer release with
 
 ```bash
-scripts/bridle-update.sh bridle-v0.6.0      # or: --dist DIR for the `dist/` of a local `make release`
+scripts/bridle-update.sh bridle-v0.7.0      # or: --dist DIR for the `dist/` of a local `make release`
 ```
 
 It checks every file against the release's `SHA256SUMS`, writes the headers and `BRIDLE_VERSION`, and pins the
@@ -205,7 +205,7 @@ release's Python wheel in `scripts/requirements-dev.txt`; commit the result on i
 
 - `make bridle-check` fails when a header differs from the hash `BRIDLE_VERSION` names, the wheel pin does not
   match it, or its `protocol=` differs from the header's `PROTO_MAJOR.PROTO_MINOR`. The headers are generated, so `make format` and clang-tidy leave them alone.
-- `scripts/bridle-update.sh --verify bridle-v0.6.0` downloads a release and compares it with what is pinned.
+- `scripts/bridle-update.sh --verify bridle-v0.7.0` downloads a release and compares it with what is pinned.
 - `make tools` installs the pinned wheel into `build/tools/venv/`: the conformance runner, the session tools and the
   bench scripts import it. `BRIDLE_WHEEL=<wheel>` installs a local build or a download of the same file instead (the hash must match); without it, a sibling `../bridle/dist/` wheel with the pinned hash is used.
   While the Bridle repository is private the pinned URL needs credentials: download the wheel with
@@ -223,7 +223,7 @@ between it and its peers. It is the code that ships in the firmware, and nothing
 that qualify the simulator are the ones that will qualify a board.
 
 The simulator has no interface of its own. A program drives it over the control channel of the spec
-([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
+([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
 of this repository is the spec's conformance runner. Run the simulator by hand only to look at its
 output:
 

@@ -128,6 +128,8 @@ class Dispatcher : public CommandHandler {
     bridle::PhyProfile profile{bridle::PhyProfile::IEEE802154_OQPSK_250K};  ///< Valid with @ref profile_present.
     bool sfd_touched{false};                                                ///< An `sfd` TLV was seen.
     uint8_t sfd{0};                                                         ///< Its value.
+    bool min_psdu_touched{false};                                           ///< An `rx_min_psdu` TLV was seen.
+    uint8_t min_psdu{0};                                                    ///< Its value.
     bool gfsk_touched{false};        ///< A `gfsk_raw` TLV was seen: @ref applied is to be set.
     GfskParams gfsk;                 ///< The `gfsk_raw` params as the host asked for them so far.
     GfskParams applied;              ///< @ref gfsk as the chip would apply it (the receiver bandwidth on its grid).

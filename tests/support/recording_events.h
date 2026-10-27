@@ -29,8 +29,9 @@ class RecordingEvents : public hal::CoreEvents {
   };
 
   void on_preamble(uint8_t, uint32_t t_us) override { preambles.push_back(t_us); }
-  void on_frame_start(uint8_t, uint32_t t_us, uint32_t end_deadline_us) override {
+  void on_frame_start(uint8_t, uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) override {
     starts.emplace_back(t_us, end_deadline_us);
+    start_lengths.push_back(psdu_len);
   }
   void on_frame_end(uint8_t, const hal::RxFrame &f) override {
     ends.push_back(
@@ -45,6 +46,7 @@ class RecordingEvents : public hal::CoreEvents {
 
   std::vector<uint32_t> preambles;                    ///< on_preamble times.
   std::vector<std::pair<uint32_t, uint32_t>> starts;  ///< on_frame_start: sync end, end deadline.
+  std::vector<uint8_t> start_lengths;                 ///< on_frame_start: the PHR length passed.
   std::vector<Received> ends;                         ///< Frames delivered.
   std::vector<std::pair<uint32_t, uint32_t>> done;    ///< on_tx_frame_done: start, end.
   std::vector<int8_t> busy;                           ///< on_tx_busy levels.

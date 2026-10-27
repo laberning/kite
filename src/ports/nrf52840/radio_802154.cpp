@@ -456,7 +456,9 @@ void Radio802154::handle_interrupt_() {
     if (mode_ == Mode::RX && !frame_active_) {
       frame_active_ = true;
       const uint32_t sync_us = TIMER->CC[ClockChannel::SYNC];
-      events_->on_frame_start(index_, sync_us, ieee::rx_end_deadline_us(sync_us, rx_buffer_[0]));
+      // The PHR is in RAM by FRAMESTART, so the core knows the length before the PSDU arrives.
+      const uint8_t phr = rx_buffer_[0];
+      events_->on_frame_start(index_, sync_us, ieee::rx_end_deadline_us(sync_us, phr), phr);
     } else if (mode_ == Mode::TX && tx_then_rx_) {
       // The transmission's START has latched its buffer, so the receive buffer can be named now, a frame's length
       // before the last bit. Left to the PHYEND interrupt, a handler held off past the receiver's ramp-up (a

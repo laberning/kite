@@ -15,11 +15,12 @@ namespace {
 using kite::core::Stats;
 
 TEST(StatsCounters, EncodeMatchesTheSpecStatsVector) {
-  // vectors.yaml stats_full: rx_ok 10, rx_crc_err 1, tx_ok 5, uptime_ms 3600000, the rest 0.
+  // vectors.yaml stats_full: rx_ok 10, rx_crc_err 1, tx_ok 5, uptime_ms 3600000, rx_short 510, the rest 0.
   Stats stats;
   stats.rx_ok = 10;
   stats.rx_crc_err = 1;
   stats.tx_ok = 5;
+  stats.rx_short = 510;
   uint8_t wire[Stats::WIRE_BYTES];
   stats.encode(3600000, wire);
 
@@ -39,6 +40,7 @@ TEST(StatsCounters, EveryCounterLandsAtItsSpecPosition) {
   stats.tx_err = 6;
   stats.link_err = 7;
   stats.log_dropped = 9;
+  stats.rx_short = 10;
   uint8_t wire[Stats::WIRE_BYTES];
   stats.encode(8, wire);
 
@@ -47,7 +49,8 @@ TEST(StatsCounters, EveryCounterLandsAtItsSpecPosition) {
   kite::codec::Stats decoded;
   ASSERT_TRUE(kite::codec::decode(body.data(), body.size(), decoded));
   ASSERT_EQ(decoded.num_counters, Stats::WIRE_COUNTERS);
-  // The .ksy order: rx_ok, rx_crc_err, rx_abort, rx_overflow, tx_ok, tx_err, link_err, uptime_ms, log_dropped.
+  // The .ksy order: rx_ok, rx_crc_err, rx_abort, rx_overflow, tx_ok, tx_err, link_err, uptime_ms, log_dropped,
+  // rx_short.
   for (uint8_t i = 0; i < Stats::WIRE_COUNTERS; i++)
     EXPECT_EQ(decoded.counter(i), i + 1U) << "counter " << int(i);
 }

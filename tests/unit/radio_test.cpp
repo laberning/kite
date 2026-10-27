@@ -64,7 +64,7 @@ struct Rig {
   }
   /// A frame whose SFD ends at the current time, announced with a PHR of @p psdu_len.
   void frame_start(uint8_t psdu_len = 16) {
-    radio.on_frame_start(platform.now_us(), ieee802154::rx_end_deadline_us(platform.now_us(), psdu_len));
+    radio.on_frame_start(platform.now_us(), ieee802154::rx_end_deadline_us(platform.now_us(), psdu_len), psdu_len);
   }
   /// The frame of @ref psdu received on the chip's current frequency.
   hal::RxFrame rx_frame(bool fcs_ok = true) {
@@ -138,7 +138,7 @@ struct Rig {
   /// The sync word of a frame whose preamble was detected at the current time ends @p after_us later.
   void sync_seen(uint32_t after_us = 600) {
     const uint32_t t = platform.now_us() + after_us;
-    radio.on_frame_start(t, gfsk::rx_end_deadline_us(t, IO868_RX_LEN, IO868_BITRATE, 500));
+    radio.on_frame_start(t, gfsk::rx_end_deadline_us(t, IO868_RX_LEN, IO868_BITRATE, 500), 0);
   }
   /// The `rx_len` bytes after the sync word, as the chip hands them over.
   hal::RxFrame gfsk_frame() {
@@ -1243,6 +1243,169 @@ TEST_F(RadioTest, Scan_RssiWorksWhileScanning) {
   start_scan();
   chip.rssi_dbm_ = -50;
   EXPECT_EQ(radio.rssi(), -50);
+}
+
+// === Short frames (spec §4 rx_min_psdu) ===
+
+/// Receiving on channel 20 with every event enabled and `rx_min_psdu` @p min_psdu.
+struct ShortFrameRig : Rig {
+  void start_rx_with_min(uint8_t min_psdu) {
+    mask = ALL_EVENTS;
+    start_rx();
+    radio.set_rx_min_psdu(min_psdu);
+  }
+};
+class ShortFrameTest : public ::testing::Test, public ShortFrameRig {};
+
+TEST_F(ShortFrameTest, AFrameBelowTheThresholdProducesNoEventAndIsCountedInRxShort) {
+  start_rx_with_min(6);
+  frame_start(5);
+  EXPECT_EQ(radio.state(), RadioState::RECEIVING) << "it is still a frame in flight";
+  radio.on_frame_end(rx_frame());
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_EQ(stats.rx_short, 1U);
+  EXPECT_EQ(stats.rx_ok, 0U);
+  EXPECT_EQ(stats.rx_crc_err, 0U);
+  EXPECT_EQ(stats.rx_abort, 0U);
+}
+
+TEST_F(ShortFrameTest, AFrameAtTheThresholdIsReported) {
+  start_rx_with_min(6);
+  frame_start(6);
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(types(drain()), (std::vector<uint8_t>{T(MsgType::FRAME_START), T(MsgType::RX)}));
+  EXPECT_EQ(stats.rx_short, 0U);
+  EXPECT_EQ(stats.rx_ok, 1U);
+}
+
+TEST_F(ShortFrameTest, AShortFrameWithABadFcsIsDroppedEvenWithCrcErrorRxEnabled) {
+  start_rx_with_min(6);
+  frame_start(5);
+  radio.on_frame_end(rx_frame(false));
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_short, 1U);
+  EXPECT_EQ(stats.rx_crc_err, 0U);
+}
+
+TEST_F(ShortFrameTest, ThresholdZeroReportsEveryFrame) {
+  start_rx_with_min(0);
+  frame_start(1);
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(types(drain()), (std::vector<uint8_t>{T(MsgType::FRAME_START), T(MsgType::RX)}));
+  EXPECT_EQ(stats.rx_short, 0U);
+}
+
+TEST_F(ShortFrameTest, AShortFrameWritesNoLogLine) {
+  mask = ALL_EVENTS | ::bridle::event_mask::LOG;
+  start_rx();
+  radio.set_rx_min_psdu(6);
+  frame_start(5);
+  radio.on_frame_end(rx_frame());
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(ShortFrameTest, TheDroppedStateDoesNotLeakIntoTheNextFrame) {
+  start_rx_with_min(6);
+  frame_start(5);
+  radio.on_frame_end(rx_frame());
+  frame_start(16);
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(types(drain()), (std::vector<uint8_t>{T(MsgType::FRAME_START), T(MsgType::RX)}));
+  EXPECT_EQ(stats.rx_short, 1U);
+}
+
+TEST_F(ShortFrameTest, ARetuneWaitsForTheEndOfAShortFrame) {
+  start_rx_with_min(6);
+  frame_start(5);
+  radio.rx_on(CH26, false);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26});
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(ShortFrameTest, AShortFrameThatNeverEndsTimesOutWithoutAnAbortEvent) {
+  start_rx_with_min(6);
+  frame_start(5);
+  platform.advance_to(ieee802154::rx_end_deadline_us(platform.now_us(), 5));
+  EXPECT_EQ(radio.state(), RadioState::RX);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_abort, 0U);
+  EXPECT_EQ(stats.rx_short, 1U);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH20}) << "the receiver restarts, as for any stuck frame";
+  frame_start(16);  // and the flag is gone
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(types(drain()), (std::vector<uint8_t>{T(MsgType::FRAME_START), T(MsgType::RX)}));
+}
+
+TEST_F(ShortFrameTest, APortAbortOfAShortFrameIsSilent) {
+  start_rx_with_min(6);
+  frame_start(5);
+  radio.on_rx_abort(platform.now_us(), static_cast<uint8_t>(RxAbortReason::BAD_PHR));
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_abort, 0U);
+}
+
+TEST_F(ShortFrameTest, AForcedRetuneAndATxDuringAShortFrameAbortItSilently) {
+  start_rx_with_min(6);
+  frame_start(5);
+  radio.rx_on(CH26, true);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_abort, 0U);
+  frame_start(5);
+  radio.tx(1, make_tx(::bridle::tx_flags::THEN_RX));
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_abort, 0U);
+  radio.on_tx_frame_done(100, 800);
+  frame_start(16);  // the flag did not survive either abort
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(types(drain()).back(), T(MsgType::RX));
+}
+
+TEST_F(ShortFrameTest, AShortFrameEndsTheScanHoldLikeAnyFrame) {
+  mask = ALL_EVENTS;
+  configure();
+  radio.set_rx_min_psdu(6);
+  radio.rx_scan(make_scan(2500));
+  chip.receive_freqs_.clear();
+  platform.advance(500);
+  frame_start(5);
+  radio.on_frame_end(rx_frame());  // hold until 3000
+  platform.advance(1500);
+  frame_start(5);
+  radio.on_frame_end(rx_frame());  // hold until 4500
+  platform.advance_to(4499);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  platform.advance_to(4500);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1});
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_short, 2U);
+}
+
+TEST_F(ShortFrameTest, AStrobeOfShortFramesKeepsTheScanOnItsFrequencyUntilTheTrainEnds) {
+  mask = ALL_EVENTS;
+  configure();
+  radio.set_rx_min_psdu(6);
+  radio.rx_scan(make_scan(2500));
+  chip.receive_freqs_.clear();
+  for (int i = 0; i < 100; i++) {  // a frame about every millisecond, longer than a dwell and a hold
+    platform.advance(800);
+    frame_start(5);
+    platform.advance(200);
+    radio.on_frame_end(rx_frame());
+  }
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "no hop while frames keep arriving";
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+  EXPECT_TRUE(drain().empty());
+  EXPECT_EQ(stats.rx_short, 100U);
+}
+
+TEST_F(ShortFrameTest, ASetProfileBringsTheThresholdBackToZero) {
+  start_rx_with_min(6);
+  EXPECT_EQ(radio.config().rx_min_psdu, 6);
+  radio.set_profile(::bridle::PhyProfile::IEEE802154_OQPSK_250K);
+  EXPECT_EQ(radio.config().rx_min_psdu, 0);
 }
 
 // === gfsk_raw: preamble, sync timeout, the frame without a CRC ===

@@ -19,6 +19,7 @@ void Stats::encode(uint32_t uptime_ms, uint8_t (&out)[WIRE_BYTES]) const {
   w.u32(link_err);
   w.u32(uptime_ms);
   w.u32(log_dropped);
+  w.u32(rx_short);
 }
 
 }  // namespace kite::core

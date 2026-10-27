@@ -44,7 +44,8 @@ void SimRadio::on_air_sync(const SimAir::Frame &frame) {
     return;
   locked_id_ = frame.id;
   const auto sync_us = static_cast<uint32_t>(frame.sync_us);
-  events_->on_frame_start(index_, sync_us, core::ieee802154::rx_end_deadline_us(sync_us, frame.announced_len));
+  events_->on_frame_start(index_, sync_us, core::ieee802154::rx_end_deadline_us(sync_us, frame.announced_len),
+                          frame.announced_len);
 }
 
 void SimRadio::on_air_end(const SimAir::Frame &frame, bool collided) {

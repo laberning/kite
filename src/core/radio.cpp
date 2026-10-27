@@ -66,6 +66,7 @@ void Radio::set_profile(bridle::PhyProfile profile) {
   reset();
   config_.profile_set = true;
   config_.profile = profile;
+  config_.rx_min_psdu = 0;
   config_.sfd_set = false;  // the profile's params are back to their defaults, and sfd has none
   config_.gfsk = GfskParams{};
   hal_.set_profile(profile);
@@ -86,6 +87,8 @@ void Radio::set_sfd(uint8_t sfd) {
   config_.sfd = sfd;
   hal_.set_sfd(sfd);
 }
+
+void Radio::set_rx_min_psdu(uint8_t min_psdu) { config_.rx_min_psdu = min_psdu; }
 
 void Radio::set_test_fcs_xor(uint16_t mask) { hal_.set_test_fcs_xor(mask); }
 
@@ -220,10 +223,14 @@ void Radio::clear_frame_() {
   env_.timers.cancel(sync_timer_);
   receiving_ = false;
   awaiting_sync_ = false;
+  dropped_ = false;
 }
 
 void Radio::abort_reception_(RxAbortReason reason, uint32_t t_us) {
+  const bool silent = dropped_;  // a short frame is neither reported nor counted as an abort
   clear_frame_();
+  if (silent)
+    return;
   env_.stats.rx_abort++;
   if ((env_.event_mask & bridle::event_mask::RX_ABORT) != 0) {
     env_.queue.event(MsgType::RX_ABORT, codec::FrameEvent{index_, t_us, frame_freq_hz_, static_cast<uint8_t>(reason)});
@@ -259,7 +266,7 @@ void Radio::on_preamble(uint32_t t_us) {
   }
 }
 
-void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us) {
+void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) {
   if (mode_ != Mode::RX || (receiving_ && !awaiting_sync_))
     return;
   if (!receiving_) {  // no preamble was reported (802.15.4, or a chip that does not see one)
@@ -269,6 +276,11 @@ void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us) {
   awaiting_sync_ = false;
   env_.timers.cancel(sync_timer_);
   env_.timers.arm(end_timer_, end_deadline_us);
+  if (psdu_len < config_.rx_min_psdu) {  // 0 reports every frame; a gfsk_raw radio passes 0 and holds 0
+    dropped_ = true;
+    env_.stats.rx_short++;
+    return;
+  }
   if ((env_.event_mask & bridle::event_mask::FRAME_START) != 0) {
     env_.queue.event(MsgType::FRAME_START,
                      codec::FrameEvent{index_, t_us, frame_freq_hz_, static_cast<uint8_t>(bridle::FrameStage::SYNC)});
@@ -278,6 +290,10 @@ void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us) {
 void Radio::on_frame_end(const hal::RxFrame &frame) {
   if (mode_ != Mode::RX || !receiving_)
     return;
+  if (dropped_) {  // counted in rx_short at its start; over now, so the hold restarts
+    finish_reception_(false);
+    return;
+  }
   const bool bad = frame.crc == bridle::CrcState::BAD;
   if (bad) {
     env_.stats.rx_crc_err++;
