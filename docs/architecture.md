@@ -91,6 +91,48 @@ replies wait ([ADR 0012](adr/0012-every-accepted-command-has-a-slot-for-its-repl
 a fixed order and counted: a `log` (`log_dropped`), then the newest frame event (`rx_overflow`, reported by a later
 `rx_overflow` event).
 
+## Receiving back-to-back frames on the nRF52840
+
+The shortcut `END -> START` restarts the receiver at the end of every frame, so the next frame's SFD stamps the clock
+and starts the RSSI sample, and its PHR reaches the receive buffer, while the interrupt may still be reading the
+previous frame. The next frame's SFD comes 160 µs after it starts, so for the 352 µs frames every 1000 µs of the io wake-up
+train (spec vector `tx_io_wake_strobe`, a 5-byte PSDU) the interrupt has 808 µs after a frame's end before it. ADR 0005's
+critical sections are 100 µs at most (59 to 68 µs measured on the XIAO), so a frame is overwritten only after a hold-off
+eight times that budget. The port still accounts for it:
+
+- The interrupt reads `FRAMESTART` and `END` as flags and takes the steps of `models::nrf52840::rx_plan()`: the `END` of
+  the open frame before the `FRAMESTART` of the next, so the next frame's start is never ignored (its `END` would then
+  reach the core with no frame open and vanish).
+- A frame is delivered from a copy of the buffer and only if no later SFD has stamped the clock, no later PHR has
+  arrived and the clock capture of the frame's `END` (a PPI channel from `RADIO.END` to a capture register of the clock
+  timer) is not older than the frame's stamp (`rx_frame_overwritten()`): a handler that took the stamp only after the
+  next frame's SFD finds the `END` of the frame it delivers before that stamp. The rule reads `END` alone, so it holds
+  whichever of `PHYEND` and `END` comes first on receive. Otherwise
+  the port calls `CoreEvents::on_frame_lost()`, and the core counts the frame in `rx_abort` and reports it as an
+  `rx_abort` event with reason `no_end_after_sync`, without restarting the receiver, which may be inside the next
+  frame.
+- A lost frame's `rx_abort` carries that frame's own SFD time, so it never comes after the `frame_start` or `rx` of
+  the frame that follows it.
+- When the flags of two frames merge (the interrupt held off for nearly a whole 1000 µs period), the open reception has
+  no `END` and the core's end timer counts it (`no_end_after_sync`).
+- The residue is a frame whose `FRAMESTART` the handler serves only after the next frame has ended: 1160 µs on the
+  strobe train, and in general the time from a frame's `FRAMESTART` to the `END` of the next. The handler then finds
+  the next frame whole and delivers it, and the frame before it is gone without a count. Between 968 µs (the next
+  frame's SFD) and that, the frame is counted lost, never reported with the next frame's stamp, signal level or bytes.
+  A handler held off past 968 µs at every frame of a train can also swallow the frame after a lost one.
+
+Every frame is therefore an `rx` or counted in `rx_abort` (or `rx_crc_err`, `rx_short`) except that residue, and a host
+that sums them against what a sender sent finds the difference. `tests/unit/nrf52840_802154_test.cpp` runs a 511-frame
+train against a handler held off for every length, with `PHYEND` from a symbol before `END` to a symbol after it, and with the plan and
+the check the port uses. A build with `KITE_DEV` also logs `irq <µs>`, the longest time the interrupt took to come for
+a `FRAMESTART` or an `END`, and `lost <n>`, the frames the port reported lost, in its periodic `critical max` line,
+and the longest run of the TIMER3 and the RADIO handler in the line after it ([Testing](testing.md)).
+
+The clock capture of an `END` shares its register with the clear-channel check's RXEN compare.
+`models::nrf52840::EndCaptureGate` is the only code that switches the capture or writes the register: the capture is
+off from before the compare is written until the compare has fired or been cancelled, and a frame whose `END` set its
+flag while the capture was off is counted lost ([ADR 0013](adr/0013-a-frame-the-radio-could-not-deliver-intact-is-counted.md)).
+
 ## Toolchain
 
 PlatformIO with the Adafruit nRF52 Arduino core, used for startup, USB CDC-ACM, the UF2 bootloader

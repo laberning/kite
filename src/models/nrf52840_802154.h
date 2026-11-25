@@ -261,6 +261,155 @@ constexpr uint8_t lqi_from_register(uint8_t stored, uint8_t phr) {
 /// FCS itself must still find it wrong.
 uint16_t reconstruct_fcs(const uint8_t *payload, size_t payload_len, bool fcs_ok);
 
+// === Receive events ===
+
+/// One thing the RADIO handler reports to the core for the receive events it found pending (rx_plan()).
+enum class RxStep : uint8_t {
+  NONE,     ///< Nothing.
+  START,    ///< `FRAMESTART`: a frame arrives (`on_frame_start`).
+  DELIVER,  ///< `END`: the frame in the receive buffer is complete (`on_frame_end`).
+  LOST,     ///< A frame the core cannot be given (`on_frame_lost`): the core counts it dropped.
+};
+
+/// The steps of one handler pass, in the order the handler takes them.
+struct RxPlan {
+  RxStep first{RxStep::NONE};   ///< Taken first.
+  RxStep second{RxStep::NONE};  ///< Taken second; NONE when the pass has one step.
+};
+
+/// What the handler does with the `FRAMESTART` and `END` events it found set (they are flags: a second event before
+/// the handler clears one is not seen). The order is the point. `END -> START` restarts the receiver at the end of
+/// every frame, so the next frame's PHR lands in the receive buffer the handler is about to read. `END` of the open
+/// frame and `FRAMESTART` of the next one pending together therefore mean the buffer no longer holds the open frame:
+/// it is counted lost, and the next frame starts. A `FRAMESTART` ignored while a frame is open would lose the next
+/// frame's start, and its `END` would reach the core with no frame open.
+/// @param frame_active the core was told of a frame start that has not ended.
+/// @param framestart_pending the `FRAMESTART` event was set.
+/// @param end_pending the `END` event was set.
+constexpr RxPlan rx_plan(bool frame_active, bool framestart_pending, bool end_pending) {
+  if (!framestart_pending) {
+    if (!end_pending)
+      return {};
+    return {frame_active ? RxStep::DELIVER : RxStep::LOST, RxStep::NONE};
+  }
+  if (frame_active)
+    return {RxStep::LOST, RxStep::START};  // the open frame ended (END) or never did; either way it is gone
+  return {RxStep::START, end_pending ? RxStep::DELIVER : RxStep::NONE};
+}
+
+/// True when the frame the handler is delivering may have been overwritten while it read it, or when what it read is
+/// not this frame's. Checked after the buffer, the stamp and the RSSI sample were read; each part is one way the next
+/// frame reaches them (the stamp and the RSSI sample are taken 32 µs before the PHR reaches RAM):
+/// - the next frame's SFD has stamped the clock again since the handler took the stamp of this frame (@p stamp_us
+///   at its start, @p captured_us now);
+/// - its PHR is in RAM (@p framestart_pending);
+/// - the handler took the stamp only after the next frame's SFD, so the stamp is not this frame's: the clock capture
+///   of the `END` being delivered (@p end_us) is then older than the stamp, because this frame ended before the next
+///   one's SFD.
+///
+/// The rule uses the `END` event alone, which the handler is serving, and its own clock capture, so it does not depend
+/// on the order in which a frame's `PHYEND` and `END` come on receive. Read the flag first and the capture after it:
+/// the capture is then this `END`'s or a later one's, and a later one is newer than any stamp still in question.
+/// @param stamp_us the clock stamp taken for the frame at its start.
+/// @param captured_us the stamp the clock holds now.
+/// @param framestart_pending the `FRAMESTART` event of a later frame was set.
+/// @param end_us the clock capture of the `END` event, read after the handler saw the flag set.
+constexpr bool rx_frame_overwritten(uint32_t stamp_us, uint32_t captured_us, bool framestart_pending, uint32_t end_us) {
+  return captured_us != stamp_us || framestart_pending || core::is_before(end_us, stamp_us);
+}
+
+/// The `t_us` of a frame the handler reports lost (`on_frame_lost`): the SFD stamp of that frame, so the `rx_abort`
+/// never carries a later time than the `frame_start` or `rx` of the frame after it (event times on one radio never run
+/// backwards). An open frame has the stamp taken at its start (@p stamp_us); a frame whose start was never reported has
+/// only the stamp the clock holds now (@p captured_us), which is its own or a later frame's, and so still no later
+/// than anything reported after it.
+constexpr uint32_t lost_frame_t_us(bool frame_active, uint32_t stamp_us, uint32_t captured_us) {
+  return frame_active ? stamp_us : captured_us;
+}
+
+// === The register the END capture and the clear-channel check share ===
+
+/// Owns the one capture/compare register of the clock timer that both the clock capture of a frame's `END` and the
+/// RXEN compare of a clear-channel check use (`ClockChannel::RX_END` is `ClockChannel::CCA_RXEN`), so that the two
+/// never write it together, and says whether a value read from it is a real `END` capture.
+///
+/// The rule, in one place: **while the check's compare is armed the END-capture PPI channel is off, and it is switched
+/// on again only when the compare has fired or been cancelled.** The sequences below are the only code that switches
+/// that channel or writes the register, so the order of the hardware steps is fixed here and not in each caller:
+/// - arm_compare(): the channel off, read back (the write has taken effect), then the compare value written. An `END`
+///   before the channel is off may capture into the register, and the compare value overwrites it; an `END` after it
+///   is not captured, so it cannot move the compare.
+/// - enable_capture(): refused while the compare is armed; otherwise a marker (the time of the call) is written, then
+///   the channel switched on, so a capture can only follow the marker.
+/// - cancel_compare() and compare_done(): the compare stops being armed. compare_done() does so only when the compare
+///   event is set; a compare that has not fired stays armed and the capture stays off, so frames are counted lost
+///   and never read against a register that holds a compare.
+///
+/// A frame whose `END` set its flag while the channel was off has no capture of its own. The register then holds the
+/// compare value, an older capture or the marker, and the frame guard must not read it: capture_valid() is false
+/// while the channel is off, and for a value equal to the marker, which no `END` since enable_capture() has written.
+/// The frame is then counted lost. A real capture equals the marker only if the `END` fell on the very microsecond
+/// of the enable, or on that microsecond again after the 32-bit clock wrapped (every 2^32 µs, about 71.6 minutes, of
+/// listening with no new enable); that frame is counted lost too, the safe error.
+///
+/// Templated on the hardware so that the host tests run the same sequences on a model of the register and the PPI
+/// channel. A `Hw` provides `end_capture_ppi(bool on)` (the PPI channel `RADIO.END` -> `TIMER.CAPTURE[RX_END]`),
+/// `settle()` (reads the PPI enable register back, so the write has taken effect before the next step),
+/// `write_register(uint32_t)` (`TIMER.CC[RX_END]`) and `compare_event_set()` (`TIMER.EVENTS_COMPARE[CCA_RXEN]`).
+class EndCaptureGate {
+ public:
+  /// Arms the check's compare for @p rxen_us: the capture channel is off before the register is written.
+  template<class Hw> void arm_compare(Hw &hw, uint32_t rxen_us) {
+    compare_armed_ = true;
+    disable_capture(hw);
+    hw.write_register(rxen_us);
+  }
+
+  /// The check's compare is no longer pending: it was cancelled. The capture channel stays off until enable_capture().
+  void cancel_compare() { compare_armed_ = false; }
+
+  /// The check's energy detect ended, so its compare has fired (the energy detect starts after the receiver does).
+  /// Releases the register only if the compare event confirms it; a compare that did not fire stays armed.
+  template<class Hw> void compare_done(Hw &hw) {
+    if (hw.compare_event_set())
+      compare_armed_ = false;
+  }
+
+  /// Switches the END capture on from @p now_us, unless the compare is armed.
+  /// @return whether it is on: false means the register still belongs to the compare and nothing was touched.
+  template<class Hw> bool enable_capture(Hw &hw, uint32_t now_us) {
+    if (compare_armed_)
+      return false;
+    marker_us_ = now_us;
+    hw.write_register(marker_us_);
+    hw.end_capture_ppi(true);
+    capture_on_ = true;
+    return true;
+  }
+
+  /// Switches the END capture off, and waits until the switch has taken effect.
+  template<class Hw> void disable_capture(Hw &hw) {
+    hw.end_capture_ppi(false);
+    hw.settle();
+    capture_on_ = false;
+  }
+
+  /// True while the register is armed as the check's compare.
+  [[nodiscard]] bool compare_armed() const { return compare_armed_; }
+  /// True while the END capture channel is on.
+  [[nodiscard]] bool capture_on() const { return capture_on_; }
+
+  /// Whether @p register_us, read from the register after an `END` flag, is a clock capture of an `END` since the
+  /// channel was switched on. False when the channel is off (the register is the compare's or stale) or when nothing
+  /// has been written since the marker.
+  [[nodiscard]] bool capture_valid(uint32_t register_us) const { return capture_on_ && register_us != marker_us_; }
+
+ private:
+  bool compare_armed_{false};  ///< The register holds a clear-channel check's compare that has not fired.
+  bool capture_on_{false};     ///< The PPI channel of the END capture is on.
+  uint32_t marker_us_{0};      ///< What enable_capture() wrote: the register holds it until an `END` is captured.
+};
+
 // === RSSI ===
 
 /// The bits of register `RSSISAMPLE` that carry the value (bits 6..0).

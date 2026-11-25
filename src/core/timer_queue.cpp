@@ -63,7 +63,13 @@ void TimerQueue::run_due_() {
   while (head_ != nullptr && is_at_or_after(platform_.now_us(), head_->due_us_)) {
     Timer &timer = *head_;
     unlink_(timer);
+#ifdef KITE_DEV
+    const uint32_t entry_us = platform_.now_us();
     timer.fn_(timer.context_);
+    longest_callback_.record(entry_us, platform_.now_us(), reinterpret_cast<uintptr_t>(timer.fn_));
+#else
+    timer.fn_(timer.context_);
+#endif
   }
   running_ = false;
   program_alarm_();

@@ -4,10 +4,12 @@
 /// @brief The nRF52840 RADIO as a `RadioHal` in IEEE 802.15.4 mode.
 /// @ingroup kite_ports
 
+#include "core/longest_span.h"
 #include "core/profile_802154.h"
 #include "hal/core_events.h"
 #include "hal/platform_hal.h"
 #include "hal/radio_hal.h"
+#include "models/nrf52840_802154.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,10 +25,31 @@ namespace kite::ports::nrf52840 {
 ///
 /// **Receiving.** `RXEN` brings the receiver up and the shortcut `READY -> START` starts it; the
 /// shortcut `END -> START` restarts it after each frame, so back-to-back frames are not missed
-/// while the interrupt copies the previous one (it has at least the 128 µs preamble to do so).
-/// `ADDRESS` (the SFD) starts an RSSI sample and, through PPI, captures the clock for `rx.t_us`.
-/// The PHR arrives as the first byte of the receive buffer, which is how `on_frame_start` learns the
-/// frame's length when `FRAMESTART` fires.
+/// while the interrupt reads the previous one. `ADDRESS` (the SFD) starts an RSSI sample and, through PPI,
+/// captures the clock for `rx.t_us`. The PHR arrives as the first byte of the receive buffer, which is how
+/// `on_frame_start` learns the frame's length when `FRAMESTART` fires.
+///
+/// **The next frame overwrites the receive buffer, the clock stamp and the RSSI sample** from its SFD on: 160 µs
+/// after it starts (the PHR 32 µs later), the least a frame needs after the end of the one before. The interrupt
+/// reads the receive events as flags, `FRAMESTART` first, and takes the steps of `models::nrf52840::rx_plan()`: the
+/// `END` of the open frame before the `FRAMESTART` of the next one, never the other way round, which would ignore the
+/// next frame's start and let its end reach the core with no frame open. A frame is delivered from
+/// a copy of the buffer, and only when the stamp is still its own and no `FRAMESTART` followed
+/// and the clock capture of the frame's `END` (PPI, `ClockChannel::RX_END`) is not older than the stamp
+/// (`models::nrf52840::rx_frame_overwritten()`); otherwise the core
+/// is told it was lost (`on_frame_lost`) and counts it in `rx_abort`. That takes the interrupt being held off for the
+/// time from a frame's end to the next one's SFD, 808 µs between the strobe frames of the io wake-up train (352 µs
+/// frames every 1000 µs), against the 100 µs of a critical section (ADR 0005). The flags of two frames merge only after
+/// nearly the whole period: 1000 µs between two `END`s, and 968 µs after a `FRAMESTART` the next frame's SFD has
+/// stamped the clock before the handler read the stamp. A frame whose `END` is swallowed leaves the core's reception
+/// open, and its end timer counts it
+/// (`no_end_after_sync`). A frame whose `FRAMESTART` the handler serves only after the next frame's SFD (968 µs on
+/// that train) takes the next frame's stamp, and the capture of its own `END`, older than that stamp, gives it
+/// away: it is counted lost, whichever of `PHYEND` and `END` comes first on receive, since the rule reads `END` alone.
+/// The residue nothing here can see is a frame whose `FRAMESTART` the
+/// handler serves only after the next frame has ended (1160 µs on that train, more than 11 times the longest hold-off
+/// ADR 0005 allows): the handler then finds the next frame whole and delivers it, and the frame before it is gone
+/// without a count (docs/architecture.md, "Receiving back-to-back frames on the nRF52840").
 ///
 /// **Retuning** writes `FREQUENCY` and `PACKETPTR` first (their decision points are the next
 /// RXEN/TXEN and START), then disables the radio; the shortcut `DISABLED -> RXEN` brings it back on
@@ -95,6 +118,27 @@ class Radio802154 final : public hal::RadioHal {
   /// when USB suspends). Any transmission or reception in that time ran off the internal oscillator.
   [[nodiscard]] uint32_t hfxo_restarts() const { return hfxo_restarts_; }
 
+#ifdef KITE_DEV
+  /// Frames the interrupt reported lost (hal::CoreEvents::on_frame_lost()): an `END` and the next frame's `FRAMESTART`
+  /// found together, or the next frame's SFD seen while the frame was read. The core counts each in `rx_abort`.
+  [[nodiscard]] uint32_t rx_lost() const { return rx_lost_; }
+  /// The longest the handler took to come for a receive event, in µs: for a `FRAMESTART` the time from the PHR (one
+  /// byte after the SFD that stamped the clock) to the handler reading the stamp, for an `END` the time from the
+  /// frame's `END` (its clock capture) to the handler reading the frame. It is the hold-off the interrupt
+  /// suffered, and a lower bound when the handler found two frames' events set.
+  [[nodiscard]] uint32_t rx_latency_max_us() const { return rx_latency_max_us_; }
+  /// The longest run of the RADIO handler so far, from its entry to its exit, in µs, with the events it served as
+  /// `what()`: a bit set of HANDLER_FRAMESTART, HANDLER_END, HANDLER_PHYEND, HANDLER_EDEND and HANDLER_DISABLED. Two
+  /// reads of the `t_us` clock per run.
+  [[nodiscard]] const core::LongestSpan &longest_handler() const { return longest_handler_; }
+
+  static constexpr uintptr_t HANDLER_FRAMESTART = 1U << 0;  ///< The run took a `FRAMESTART`.
+  static constexpr uintptr_t HANDLER_END = 1U << 1;         ///< The run took an `END`.
+  static constexpr uintptr_t HANDLER_PHYEND = 1U << 2;      ///< The run took a `PHYEND`.
+  static constexpr uintptr_t HANDLER_EDEND = 1U << 3;     ///< The run took an `EDEND` (a clear-channel check's sample).
+  static constexpr uintptr_t HANDLER_DISABLED = 1U << 4;  ///< The run took a `DISABLED`.
+#endif
+
   [[nodiscard]] const hal::RadioInfo &info() const override { return info_; }
   void attach(hal::CoreEvents *events, uint8_t index) override;
   void set_profile(bridle::PhyProfile profile) override;
@@ -137,26 +181,43 @@ class Radio802154 final : public hal::RadioHal {
   void arm_transmit_(uint32_t txen_us);
   /// Called when the radio has reached the disabled state while a transmission waits for it.
   void on_disabled_for_transmit_();
-  /// A frame arrived: reports it to the core.
+  /// A frame started (`FRAMESTART`): takes its stamp and reports it to the core.
+  void on_receive_start_();
+  /// A frame ended (`END`): reports it to the core, or reports it lost when the next frame overwrote it.
   void on_receive_end_();
+  /// A frame cannot be handed over: tells the core, which counts it. @p sync_us is the frame's SFD stamp
+  /// (models::nrf52840::lost_frame_t_us()).
+  void on_receive_lost_(uint32_t sync_us);
+  /// Development builds: keeps the longest time the handler took to come for a receive event due at @p due_us
+  /// (rx_latency_max_us()); nothing otherwise.
+  void note_rx_latency_(uint32_t due_us);
+  /// Takes one step of models::nrf52840::rx_plan().
+  void take_rx_step_(models::nrf52840::RxStep step);
   /// A frame was sent: reports it to the core and sets up what follows.
   void on_transmit_end_();
   /// The clear-channel check's energy detect is done.
   void on_cca_sample_();
 
-  hal::PlatformHal &clock_;           ///< The `t_us` clock.
-  hal::RadioInfo info_;               ///< What the radio advertises, from the model.
-  hal::CoreEvents *events_{nullptr};  ///< The core's event sink, set by attach().
-  uint8_t index_{0};                  ///< The radio's index in the core, set by attach().
-  uint32_t freq_hz_{0};               ///< The frequency the radio is set to, in Hz.
-  volatile Mode mode_{Mode::IDLE};    ///< What the radio is doing; the interrupt and poll() both read it.
+  hal::PlatformHal &clock_;                    ///< The `t_us` clock.
+  models::nrf52840::EndCaptureGate end_gate_;  ///< Owns the register of the END capture and the check's compare.
+  hal::RadioInfo info_;                        ///< What the radio advertises, from the model.
+  hal::CoreEvents *events_{nullptr};           ///< The core's event sink, set by attach().
+  uint8_t index_{0};                           ///< The radio's index in the core, set by attach().
+  uint32_t freq_hz_{0};                        ///< The frequency the radio is set to, in Hz.
+  volatile Mode mode_{Mode::IDLE};             ///< What the radio is doing; the interrupt and poll() both read it.
   bool awaiting_disabled_{false};     ///< A transmission waits for the DISABLED event before its shortcuts are set.
   bool frame_active_{false};          ///< Between `on_frame_start` and the frame's end.
+  uint32_t stamp_us_{0};              ///< The clock stamp of the frame open, taken at its start (`rx.t_us`).
   uint8_t rx_buffer_[BUFFER_SIZE]{};  ///< Receive buffer: PHR, then the PSDU with its FCS.
   uint8_t tx_buffer_[BUFFER_SIZE]{};  ///< Transmit buffer: PHR, then the payload (the FCS is appended by the radio).
   uint16_t test_fcs_xor_{0};          ///< The mask for the next frame's FCS (set_test_fcs_xor()); 0 = none.
   bool crc_overridden_{false};        ///< The hardware CRC is off for the frame in flight, which carries its own FCS.
   uint32_t hfxo_restarts_{0};         ///< How often poll() had to start the crystal oscillator again.
+#ifdef KITE_DEV
+  uint32_t rx_lost_{0};                ///< Frames reported lost, see rx_lost().
+  uint32_t rx_latency_max_us_{0};      ///< The longest receive-event latency so far, see rx_latency_max_us().
+  core::LongestSpan longest_handler_;  ///< The longest handler run so far, see longest_handler().
+#endif
   uint32_t tx_start_us_{0};      ///< When the frame in flight goes on air, on the `t_us` clock; reported in `tx_done`.
   uint32_t tx_txen_us_{0};       ///< When its TXEN is due, on the `t_us` clock.
   uint32_t tx_deadline_us_{0};   ///< When the frame must have ended, or the radio has failed, on the `t_us` clock.

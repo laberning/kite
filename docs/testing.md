@@ -266,6 +266,23 @@ build at the release log level, which reports the longest section it saw every f
 `rssi_reply.py` run; leave the board running for 6 s after the last case so the largest value is reported. Add
 `KITE_RSSI_PROBE=1` for both at once.
 
+The same line reports the receive interrupt: `irq N us` is the longest time the RADIO interrupt took to come for a
+`FRAMESTART` or an `END` (the time from the frame's PHR, or from its last bit, to the handler; a lower bound when two
+frames' events were set together), and `lost N` the frames the port reported lost (`on_frame_lost`, counted in
+`rx_abort`). A receiver that
+misses frames of a train while `lost` stays 0 and `irq` stays far below the 808 µs between the strobe frames of the io
+wake-up train is not losing them to the interrupt ([Architecture](architecture.md#receiving-back-to-back-frames-on-the-nrf52840)).
+
+Each report is followed by a second log line, because the first fills the 80 characters of a `log` event:
+`timer3 N us, cb N us 0x…, radio N us ev 0x…`. `timer3 N us` is the longest run of the TIMER3 interrupt handler, from
+its entry to its exit, the whole pass of the timer queue with the callbacks of the timers that were due; `cb N us 0x…`
+is the longest single timer callback in it and its address (`addr2line -e firmware.elf` names it). `radio N us ev 0x…`
+is the longest run of the RADIO handler and the events it served in that run, as a bit set: 0x01 `FRAMESTART`, 0x02
+`END`, 0x04 `PHYEND`, 0x08 `EDEND`, 0x10 `DISABLED`. Each measurement is two reads of the `t_us` clock per run, so a
+run reads about 1 µs longer than it is. The two handlers have the same priority and never run inside each other, so a
+span is that handler's own time. These fields are in development builds only: `make release-files` refuses a build
+with `KITE_DEV=1`, and `make unit-test-dev` runs the suite with the timer part compiled in.
+
 The probe build carries only the measurement; a release build is flashed again for the
 checks of the release.
 

@@ -60,8 +60,17 @@ class CoreEvents {
   virtual void on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) = 0;
 
   /// A frame ended: FCS good or bad. Called once per frame the core was told started, unless the
-  /// core aborted it by retuning or transmitting.
+  /// core aborted it by retuning or transmitting, or the port reported it with on_frame_lost().
   virtual void on_frame_end(uint8_t radio, const RxFrame &frame) = 0;
+
+  /// A frame the port saw (it started, or ended) but cannot hand over: its bytes or stamps are gone (the next frame
+  /// overwrote the receive buffer before the port could read it) or its end was not seen. The core counts it
+  /// (`rx_abort`) and reports it as an `rx_abort` event, so no frame goes unaccounted, and goes on listening: unlike
+  /// on_rx_abort() it does not restart the receiver, which may already be inside the next frame. A port calls it
+  /// before the on_frame_start() of that next frame.
+  /// @param t_us the lost frame's SFD time on the `t_us` clock (a later frame's when the port has no stamp of its own),
+  ///        never after the `t_us` of the next frame: a radio's event times never run backwards.
+  virtual void on_frame_lost(uint8_t radio, uint32_t t_us) = 0;
 
   /// The port itself gave up on a reception the core was told started (e.g. an invalid PHR).
   /// @param reason a `bridle::RxAbortReason` value.

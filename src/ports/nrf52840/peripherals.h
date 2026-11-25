@@ -25,7 +25,7 @@ namespace kite::ports::nrf52840 {
 /// - **RADIO** is Kite's: the 802.15.4 radio (`radio_802154.h`).
 /// - **SPIM2** is Kite's on a board with an SX1262 (`spim_bus.h`), polled, with no interrupt. The core's
 ///   `SPI` uses SPIM3 and `Wire` TWIM0/1 (which share SPIM0/1's registers); Kite never calls either.
-/// - **PPI channels 0-5** are Kite's, for the radio's timed starts and timestamp captures (PpiChannel);
+/// - **PPI channels 0-6** are Kite's, for the radio's timed starts and timestamp captures (PpiChannel);
 ///   the core uses none.
 /// - **GPIOTE** is the core's (`attachInterrupt`, which takes the lowest free channel and owns the
 ///   interrupt vector). A board with an SX1262 claims the channel DIO1_GPIOTE_CHANNEL, the highest, by
@@ -59,6 +59,11 @@ static constexpr uint32_t SYNC = 3;  ///< Capture on the radio's ADDRESS event: 
 static constexpr uint32_t PHY_END =
     4;  ///< Capture on the radio's PHYEND event: the last bit of a frame on air, for `tx_done`.
 static constexpr uint32_t CCA_RXEN = 5;  ///< Compare: RXEN of the receiver of a clear-channel check.
+/// Capture on the radio's END event: the time the receiver finished a frame, for the check that the frame was not
+/// overwritten (`models::nrf52840::rx_frame_overwritten()`). The same channel as CCA_RXEN: that compare is armed
+/// only for a clear-channel check. `models::nrf52840::EndCaptureGate` is the only code that switches the capture or
+/// writes the register: the capture is off from before the compare is written until it has fired or been cancelled.
+static constexpr uint32_t RX_END = CCA_RXEN;
 /// Capture on the SX1262's DIO1 edge, for the time of its events. The same channel as PHY_END: the two
 /// radios are never active together (spec §1), and the 802.15.4 radio raises no PHYEND while it is idle.
 static constexpr uint32_t DIO1 = PHY_END;
@@ -73,6 +78,7 @@ static constexpr uint32_t CCA_RXEN = 3;  ///< `TIMER3.COMPARE[CCA_RXEN]` -> `RAD
 static constexpr uint32_t CCA_ED = 4;    ///< `TIMER3.COMPARE[TX_START]` -> `RADIO.EDSTART`.
 static constexpr uint32_t DIO1 =
     5;  ///< `GPIOTE.EVENTS_IN[DIO1_GPIOTE_CHANNEL]` -> `TIMER3.CAPTURE[ClockChannel::DIO1]`.
+static constexpr uint32_t RX_END = 6;  ///< `RADIO.END` -> `TIMER3.CAPTURE[ClockChannel::RX_END]`; on while receiving.
 }  // namespace PpiChannel
 
 }  // namespace kite::ports::nrf52840

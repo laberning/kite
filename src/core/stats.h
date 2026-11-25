@@ -14,9 +14,10 @@ namespace kite::core {
 /// Each field's comment names the one event that increments it; nothing else touches it. The wire
 /// order is the `.ksy` `stats` type's, encoded by Stats::encode().
 struct Stats {
-  uint32_t rx_ok{0};        ///< A frame with a good FCS was received, whether or not its `rx` was queued.
-  uint32_t rx_crc_err{0};   ///< A frame with a bad FCS was received, whether or not it was reported.
-  uint32_t rx_abort{0};     ///< A reception ended without a frame (any `rx_abort` reason).
+  uint32_t rx_ok{0};       ///< A frame with a good FCS was received, whether or not its `rx` was queued.
+  uint32_t rx_crc_err{0};  ///< A frame with a bad FCS was received, whether or not it was reported.
+  /// A reception ended without a frame (any `rx_abort` reason, or a frame its port reported lost).
+  uint32_t rx_abort{0};
   uint32_t rx_overflow{0};  ///< A frame event was dropped because the event queue was full.
   uint32_t tx_ok{0};        ///< A `tx` completed and its `tx_done` was queued.
   uint32_t tx_err{0};       ///< A `tx` ended in `error` after it was accepted (`channel_busy`, `radio_fault`).

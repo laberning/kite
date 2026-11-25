@@ -535,6 +535,80 @@ TEST_F(RadioTest, Rx_SecondFrameStartInsideAFrameChangesNothing) {
   EXPECT_EQ(drain().size(), 1U);
 }
 
+TEST_F(RadioTest, Rx_AFrameThePortLostIsCountedAndReportedAndTheReceiverIsNotRestarted) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  drain();
+  radio.on_frame_lost(platform.now_us());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(stats.rx_abort, 1U);
+  EXPECT_EQ(radio.state(), RadioState::RX) << "the open reception is closed";
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "the receiver may be inside the next frame already";
+  platform.advance(20000);
+  EXPECT_TRUE(drain().empty()) << "the end timer of the lost frame is cancelled";
+  EXPECT_EQ(stats.rx_abort, 1U);
+}
+
+TEST_F(RadioTest, Rx_ALostFrameIsReportedAtTheTimeThePortGives) {
+  mask = ALL_EVENTS;
+  start_rx();
+  frame_start();
+  drain();
+  const uint32_t sync_us = platform.now_us() - 700;  // the lost frame's SFD, found lost later
+  radio.on_frame_lost(sync_us);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).t_us, sync_us);
+}
+
+TEST_F(RadioTest, Rx_TheFrameAfterALostOneIsReceivedAsUsual) {
+  start_rx();
+  frame_start();
+  radio.on_frame_lost(platform.now_us());
+  frame_start();
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(types(drain()), std::vector<uint8_t>{T(MsgType::RX)});
+  EXPECT_EQ(stats.rx_ok, 1U);
+  EXPECT_EQ(stats.rx_abort, 1U);
+}
+
+TEST_F(RadioTest, Rx_AFrameLostBeforeItsStartWasReportedIsCountedToo) {
+  mask = ALL_EVENTS;
+  start_rx();
+  radio.on_frame_lost(platform.now_us());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RX_ABORT)});
+  EXPECT_EQ(fields<codec::FrameEvent>(events[0]).freq_hz, CH20);
+  EXPECT_EQ(stats.rx_abort, 1U);
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Rx_ALostFrameDoesNotCutAPendingRetuneShort) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);  // waits for the frame
+  radio.on_frame_lost(platform.now_us());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH26}) << "the retune the frame held is made now";
+}
+
+TEST_F(RadioTest, Rx_AShortFrameThePortLostIsNotCountedTwice) {
+  configure();
+  radio.set_rx_min_psdu(10);
+  radio.rx_on(CH20, false);
+  frame_start(5);  // below rx_min_psdu: counted in rx_short, no event
+  radio.on_frame_lost(platform.now_us());
+  EXPECT_EQ(stats.rx_short, 1U);
+  EXPECT_EQ(stats.rx_abort, 0U);
+}
+
+TEST_F(RadioTest, Rx_ALostFrameOutsideRxIsIgnored) {
+  configure();
+  radio.on_frame_lost(platform.now_us());  // idle: whatever cut the reception counted it
+  EXPECT_EQ(stats.rx_abort, 0U);
+}
+
 TEST_F(RadioTest, Rx_EndTimeoutAbortsAFrameThatNeverEnds) {
   mask = ALL_EVENTS;
   start_rx();

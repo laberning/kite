@@ -55,6 +55,9 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   [[nodiscard]] HostLinks &links() { return links_; }             ///< The host links.
   [[nodiscard]] Dispatcher &dispatcher() { return dispatcher_; }  ///< The dispatcher.
   [[nodiscard]] Logger &logger() { return logger_; }              ///< The debug log.
+#ifdef KITE_DEV
+  [[nodiscard]] const TimerQueue &timers() const { return timers_; }  ///< The logical timers, for the dev measurements.
+#endif
 
   // === RadioCommands ===
   [[nodiscard]] uint8_t radio_count() const override { return radio_count_; }
@@ -83,6 +86,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   void on_preamble(uint8_t radio, uint32_t t_us) override;
   void on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) override;
   void on_frame_end(uint8_t radio, const hal::RxFrame &frame) override;
+  void on_frame_lost(uint8_t radio, uint32_t t_us) override;
   void on_rx_abort(uint8_t radio, uint32_t t_us, uint8_t reason) override;
   void on_tx_frame_done(uint8_t radio, uint32_t start_us, uint32_t end_us) override;
   void on_tx_busy(uint8_t radio, int8_t energy_dbm) override;

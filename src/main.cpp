@@ -127,18 +127,51 @@ void loop() {
   static uint32_t last_report_us = 0;
   static uint32_t reported_max_us = 0;
   static uint32_t reported_hfxo = 0;
+  static uint32_t reported_lost = 0;
+  static uint32_t reported_latency_us = 0;
+  static uint32_t reported_timer3_us = 0;
+  static uint32_t reported_callback_us = 0;
+  static uint32_t reported_radio_us = 0;
   if (platform.now_us() - last_report_us >= CRITICAL_REPORT_PERIOD_US &&
-      (platform.longest_critical_us() != reported_max_us || radio.hfxo_restarts() != reported_hfxo)) {
+      (platform.longest_critical_us() != reported_max_us || radio.hfxo_restarts() != reported_hfxo ||
+       radio.rx_lost() != reported_lost || radio.rx_latency_max_us() != reported_latency_us ||
+       Nrf52840Platform::longest_timer3().max_us() != reported_timer3_us ||
+       core.timers().longest_callback().max_us() != reported_callback_us ||
+       radio.longest_handler().max_us() != reported_radio_us)) {
     last_report_us = platform.now_us();
     reported_max_us = platform.longest_critical_us();
     reported_hfxo = radio.hfxo_restarts();
+    reported_lost = radio.rx_lost();
+    reported_latency_us = radio.rx_latency_max_us();
+    kite::core::LongestSpan timer3;
+    kite::core::LongestSpan callback;
+    kite::core::LongestSpan radio_handler;
+    {
+      // The handlers update a span's length and its `what()` together; copied with them masked, the two match.
+      const kite::core::CriticalSection copy(platform);
+      timer3 = Nrf52840Platform::longest_timer3();
+      callback = core.timers().longest_callback();
+      radio_handler = radio.longest_handler();
+    }
+    reported_timer3_us = timer3.max_us();
+    reported_callback_us = callback.max_us();
+    reported_radio_us = radio_handler.max_us();
     // Formatted before the section: vsnprintf takes about 100 µs, which the section would otherwise
     // measure as itself and report as the longest one.
     char text[kite::core::LOG_TEXT_MAX + 1];
-    snprintf(text, sizeof(text), "critical max %" PRIu32 " us in 0x%" PRIx32 " out 0x%" PRIx32 ", hfxo %" PRIu32,
-             reported_max_us, platform.longest_critical_entry(), platform.longest_critical_exit(), reported_hfxo);
+    snprintf(text, sizeof(text),
+             "critical max %" PRIu32 " us in 0x%" PRIx32 " out 0x%" PRIx32 ", hfxo %" PRIu32 ", irq %" PRIu32
+             " us, lost %" PRIu32,
+             reported_max_us, platform.longest_critical_entry(), platform.longest_critical_exit(), reported_hfxo,
+             reported_latency_us, reported_lost);
+    // The handler spans are a second line: the first fills the 80 characters a `log` event carries.
+    char handlers[kite::core::LOG_TEXT_MAX + 1];
+    snprintf(handlers, sizeof(handlers),
+             "timer3 %" PRIu32 " us, cb %" PRIu32 " us 0x%" PRIxPTR ", radio %" PRIu32 " us ev 0x%" PRIxPTR,
+             timer3.max_us(), callback.max_us(), callback.what(), radio_handler.max_us(), radio_handler.what());
     kite::core::CriticalSection section(platform);
     core.logger().log(::bridle::LogLevel::WARN, "%s", text);
+    core.logger().log(::bridle::LogLevel::WARN, "%s", handlers);
   }
 #endif
 }

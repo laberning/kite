@@ -100,7 +100,15 @@ void Nrf52840Platform::cancel_call() {
   alarm_fn = nullptr;
 }
 
+#ifdef KITE_DEV
+core::LongestSpan Nrf52840Platform::timer3_span_;
+#endif
+
 void Nrf52840Platform::on_timer_interrupt() {
+#ifdef KITE_DEV
+  CLOCK->TASKS_CAPTURE[CLOCK_READ_CHANNEL] = 1;  // the entry time; now_us() is not static
+  const uint32_t entry_us = CLOCK->CC[CLOCK_READ_CHANNEL];
+#endif
   CLOCK->INTENCLR = ALARM_INTERRUPT;
   CLOCK->EVENTS_COMPARE[ALARM_CHANNEL] = 0;
   (void) CLOCK->EVENTS_COMPARE[ALARM_CHANNEL];  // read back so the cleared event is not seen again on return
@@ -108,6 +116,10 @@ void Nrf52840Platform::on_timer_interrupt() {
   alarm_fn = nullptr;  // before the call: fn may arm the next alarm
   if (fn != nullptr)
     fn(alarm_context);
+#ifdef KITE_DEV
+  CLOCK->TASKS_CAPTURE[CLOCK_READ_CHANNEL] = 1;
+  timer3_span_.record(entry_us, CLOCK->CC[CLOCK_READ_CHANNEL], reinterpret_cast<uintptr_t>(fn));
+#endif
 }
 
 void Nrf52840Platform::soft_reset() { NVIC_SystemReset(); }

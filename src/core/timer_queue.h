@@ -5,6 +5,7 @@
 /// platform's one alarm.
 /// @ingroup kite_core
 
+#include "core/longest_span.h"
 #include "hal/platform_hal.h"
 
 #include <cstdint>
@@ -56,6 +57,12 @@ class TimerQueue {
   /// The earliest due timer, or nullptr.
   [[nodiscard]] const Timer *next() const { return head_; }
 
+#ifdef KITE_DEV
+  /// Development builds: the longest a timer's callback ran, in µs, from the clock read before it to the one after,
+  /// with the callback's address as `what()`; the part of the TIMER3 handler a callback takes.
+  [[nodiscard]] const LongestSpan &longest_callback() const { return longest_callback_; }
+#endif
+
  private:
   /// Runs every timer that is due, then programs the alarm for the next.
   void run_due_();
@@ -69,6 +76,9 @@ class TimerQueue {
   hal::PlatformHal &platform_;  ///< Provides the clock and the one alarm.
   Timer *head_{nullptr};        ///< The earliest due timer.
   bool running_{false};         ///< run_due_() is executing: programming the alarm waits until it ends.
+#ifdef KITE_DEV
+  LongestSpan longest_callback_;  ///< The longest callback so far, see longest_callback().
+#endif
 };
 
 }  // namespace kite::core

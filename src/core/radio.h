@@ -147,6 +147,7 @@ class Radio : private Scan::Listener {
   void on_preamble(uint32_t t_us);                                                 ///< See hal::CoreEvents.
   void on_frame_start(uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len);  ///< See hal::CoreEvents.
   void on_frame_end(const hal::RxFrame &frame);                                    ///< See hal::CoreEvents.
+  void on_frame_lost(uint32_t t_us);                                               ///< See hal::CoreEvents.
   void on_rx_abort(uint32_t t_us, uint8_t reason);                                 ///< See hal::CoreEvents.
   void on_tx_frame_done(uint32_t start_us, uint32_t end_us);                       ///< See hal::CoreEvents.
   void on_tx_busy(int8_t energy_dbm);                                              ///< See hal::CoreEvents.

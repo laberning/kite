@@ -132,6 +132,7 @@ void KiteCore::on_frame_start(uint8_t radio, uint32_t t_us, uint32_t end_deadlin
   radio_(radio).on_frame_start(t_us, end_deadline_us, psdu_len);
 }
 void KiteCore::on_frame_end(uint8_t radio, const hal::RxFrame &frame) { radio_(radio).on_frame_end(frame); }
+void KiteCore::on_frame_lost(uint8_t radio, uint32_t t_us) { radio_(radio).on_frame_lost(t_us); }
 void KiteCore::on_rx_abort(uint8_t radio, uint32_t t_us, uint8_t reason) { radio_(radio).on_rx_abort(t_us, reason); }
 void KiteCore::on_tx_frame_done(uint8_t radio, uint32_t start_us, uint32_t end_us) {
   radio_(radio).on_tx_frame_done(start_us, end_us);

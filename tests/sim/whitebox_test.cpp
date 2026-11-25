@@ -85,6 +85,27 @@ class WhiteBox : public ::testing::Test {
     }
     return out;
   }
+  /// The frame events the device dropped, as the `rx_overflow` events received since the start report them.
+  uint32_t overflow_dropped() const {
+    uint32_t dropped = 0;
+    for (const Wire &w : of(MsgType::RX_OVERFLOW)) {
+      codec::RxOverflow o;
+      EXPECT_TRUE(decode_body(w, o));
+      dropped += o.dropped;
+    }
+    return dropped;
+  }
+  /// Counter @p index (the `.ksy` `stats` order: 0 `rx_ok`, 3 `rx_overflow`, 8 `log_dropped`) of the @p nth
+  /// `stats` reply received; 0 with a test failure when there is no such reply or counter.
+  uint32_t stats_counter(size_t nth, uint8_t index) const {
+    const auto replies = of(MsgType::STATS);
+    codec::Stats stats;
+    if (nth >= replies.size() || !decode_body(replies[nth], stats) || index >= stats.num_counters) {
+      ADD_FAILURE() << "no stats reply " << nth << " with counter " << static_cast<int>(index);
+      return 0;
+    }
+    return stats.counter(index);
+  }
   /// Receives on @p freq (an `rx_on`, which carries the frequency).
   void rx_on(uint32_t freq) { send(MsgType::RX_ON, codec::RxOn{0, freq, 0}); }
   void enable(uint8_t mask) {
@@ -513,12 +534,7 @@ TEST_F(WhiteBox, EveryFrameOfAFloodIsDeliveredOrCountedAsDroppedAndTheStatsAgree
   device.poll();
   settle(10000);
   const size_t delivered = of(MsgType::RX).size();
-  uint32_t dropped = 0;
-  for (const Wire &w : of(MsgType::RX_OVERFLOW)) {
-    codec::RxOverflow o;
-    ASSERT_TRUE(decode_body(w, o));
-    dropped += o.dropped;
-  }
+  const uint32_t dropped = overflow_dropped();
   EXPECT_GT(dropped, 0U);
   EXPECT_EQ(delivered + dropped, static_cast<size_t>(FRAMES));
   send(MsgType::GET_STATS, codec::GetStats{0});
@@ -526,15 +542,27 @@ TEST_F(WhiteBox, EveryFrameOfAFloodIsDeliveredOrCountedAsDroppedAndTheStatsAgree
   const auto stats = of(MsgType::STATS);
   ASSERT_EQ(stats.size(), 2U);
   EXPECT_EQ(stats[0].body[0], stats_seq);
-  // rx_ok (first counter, u32 at offset 1) and rx_overflow (fourth, offset 13) as the second reply reads them.
-  auto counter = [&](size_t index) {
-    uint32_t v = 0;
-    for (int b = 3; b >= 0; b--)
-      v = (v << 8) | stats[1].body[1 + index * 4 + static_cast<size_t>(b)];
-    return v;
-  };
-  EXPECT_EQ(counter(3), dropped);                        // rx_overflow counts what was dropped...
-  EXPECT_EQ(counter(0), static_cast<uint32_t>(FRAMES));  // ...and rx_ok every good frame the radio received
+  EXPECT_EQ(stats_counter(1, 3), dropped);                        // rx_overflow counts what was dropped...
+  EXPECT_EQ(stats_counter(1, 0), static_cast<uint32_t>(FRAMES));  // ...and rx_ok every good frame the radio received
+}
+
+TEST_F(WhiteBox, ADrainedTrainOf511FramesAMillisecondApartIsDeliveredFrameForFrame) {
+  enable(::bridle::event_mask::LOG);
+  rx_on(CH20);
+  settle(1);
+  constexpr int FRAMES = 511;
+  const uint64_t base = device.clock().now_us() + 1000;
+  for (int i = 0; i < FRAMES; i++)
+    device.air().add_frame(SimAir::peer_frame(CH20, base + static_cast<uint64_t>(i) * 1000,
+                                              {0, 0, 0, static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8)}));
+  for (int ms = 0; ms < FRAMES + 20; ms++)
+    settle(1000);
+  send(MsgType::GET_STATS, codec::GetStats{0});
+  settle(10);
+  EXPECT_EQ(stats_counter(0, 0), static_cast<uint32_t>(FRAMES)) << "rx_ok";
+  // A host that drains the link loses nothing: every frame is an `rx`, none an overflow.
+  EXPECT_EQ(of(MsgType::RX).size(), static_cast<size_t>(FRAMES));
+  EXPECT_EQ(overflow_dropped(), 0U);
 }
 
 TEST_F(WhiteBox, EveryLogIsDeliveredOrCountedAsDroppedWhileTheHostDoesNotRead) {
@@ -572,11 +600,8 @@ TEST_F(WhiteBox, EveryLogIsDeliveredOrCountedAsDroppedWhileTheHostDoesNotRead) {
   const size_t logs = of(MsgType::LOG).size();
   send(MsgType::GET_STATS, codec::GetStats{0});
   settle(10);
-  const auto stats = of(MsgType::STATS);
-  ASSERT_EQ(stats.size(), 1U);
-  uint32_t log_dropped = 0;
-  for (int b = 3; b >= 0; b--)
-    log_dropped = (log_dropped << 8) | stats[0].body[1 + 8 * 4 + static_cast<size_t>(b)];  // the ninth counter
+  ASSERT_EQ(of(MsgType::STATS).size(), 1U);
+  const uint32_t log_dropped = stats_counter(0, 8);
   // A reply is never dropped: every command got its one error. A log may be: each channel_busy
   // logged once, and what was delivered and what was counted add up to those.
   EXPECT_EQ(of(MsgType::ERROR).size(), sent.size());
@@ -620,6 +645,23 @@ TEST_F(WhiteBoxGfsk, AnRxScanBehindAFrameWaitsAndDoesNotCutTheFrameAndGetRssiIsB
   send(MsgType::GET_RSSI, codec::RadioOnly{GFSK});
   settle(1000);
   EXPECT_EQ(of(MsgType::RSSI).size(), 1U) << "once the frame is over a reading follows";
+}
+
+TEST_F(WhiteBoxGfsk, ADrainedTrainOfGfskFramesIsDeliveredFrameForFrame) {
+  configure_gfsk(0, ::bridle::event_mask::LOG);
+  send(MsgType::RX_ON, codec::RxOn{GFSK, F868_CH2, 0});
+  settle(1000);
+  constexpr int FRAMES = 300;
+  const uint64_t base = device.clock().now_us() + 1000;
+  for (int i = 0; i < FRAMES; i++)
+    frame_at(F868_CH2, base + static_cast<uint64_t>(i) * 16000, 4);  // back to back but for a 3 ms gap
+  for (int ms = 0; ms < FRAMES * 16 + 50; ms++)
+    settle(1000);
+  send(MsgType::GET_STATS, codec::GetStats{0});
+  settle(10);
+  EXPECT_EQ(stats_counter(0, 0), static_cast<uint32_t>(FRAMES)) << "rx_ok";
+  EXPECT_EQ(of(MsgType::RX).size(), static_cast<size_t>(FRAMES)) << "a host that drains the link loses nothing";
+  EXPECT_EQ(overflow_dropped(), 0U);
 }
 
 TEST_F(WhiteBoxGfsk, AGetRssiRightAfterARetuneWaitsForTheReceiverStartUpAndSettle) {

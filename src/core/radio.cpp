@@ -291,6 +291,9 @@ void Radio::on_preamble(uint32_t t_us) {
 }
 
 void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu_len) {
+  // Not receiving: the frame is the port's to count (a radio that left Rx counted what it cut, see tx()). A start while
+  // a frame is open is that frame's own start repeated (a `gfsk_raw` chip raises its sync flag in more than one read):
+  // a port that sees a second frame calls on_frame_lost() first, so nothing is dropped here.
   if (mode_ != Mode::RX || (receiving_ && !awaiting_sync_))
     return;
   if (!receiving_) {  // no preamble was reported (802.15.4, or a chip that does not see one)
@@ -312,6 +315,8 @@ void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu
 }
 
 void Radio::on_frame_end(const hal::RxFrame &frame) {
+  // No frame open: the end timer already gave up on it (abort_reception_() counted it) or a command cut it (counted
+  // there, or, for `idle`, silent by spec §9); a port reports an end only for a start it reported.
   if (mode_ != Mode::RX || !receiving_)
     return;
   if (dropped_) {  // counted in rx_short at its start; over now, so the hold restarts
@@ -345,7 +350,20 @@ void Radio::on_frame_end(const hal::RxFrame &frame) {
   finish_reception_(false);
 }
 
+void Radio::on_frame_lost(uint32_t t_us) {
+  if (mode_ != Mode::RX)
+    return;  // the frame ended with the radio's time in Rx: a command that left it counted what it cut
+  const bool was_open = receiving_;
+  if (!was_open)
+    frame_freq_hz_ = freq_hz_;  // the frame's start was never reported: it was on the frequency the radio listens on
+  // The reason is the closest the spec has: the frame did not end as a frame the host can have.
+  abort_reception_(RxAbortReason::NO_END_AFTER_SYNC, t_us);
+  if (was_open)
+    finish_reception_(false);  // a retune or scan the frame held starts now; the receiver is not restarted
+}
+
 void Radio::on_rx_abort(uint32_t t_us, uint8_t reason) {
+  // No frame open: the abort is for a frame already counted (end timer, command), see on_frame_end().
   if (mode_ != Mode::RX || !receiving_)
     return;
   abort_reception_(static_cast<RxAbortReason>(reason), t_us);

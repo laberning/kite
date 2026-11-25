@@ -34,9 +34,10 @@ make build KITE_NRF_RSSI_SETTLE_US=N  # a build with another RSSI settle on the 
 make build KITE_NRF_RSSI_SPIN=1 KITE_RSSI_PROBE=1  # a measuring build whose `get_rssi` samples at the settle exactly (a sweep of the settle; development only, docs/testing.md)
 make build KITE_RSSI_PROBE=1  # a build that logs how long each `get_rssi` reply took on its own clock (docs/testing.md, scripts/rssi_reply.py)
 make unit-test-probe  # the host tests with that measurement compiled in
+make unit-test-dev    # the host tests with the development measurements (KITE_DEV) compiled in
 make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port)
 make uf2 BOARD=…      # build, then print the path of firmware.uf2 (UF2_DRIVE=/mnt/e also copies it)
-make release-files   # build-all, then build/release/: kite-<version>-<board>.uf2 per board, SHA256SUMS, release notes
+make release-files   # (refuses KITE_DEV, KITE_RSSI_PROBE and KITE_NRF_RSSI_SPIN builds) build-all, then build/release/: kite-<version>-<board>.uf2 per board, SHA256SUMS, release notes
 make logs BOARD=…     # serial monitor
 make fuzz-codec       # libFuzzer on the codec, FUZZ_TIME seconds (default 60), seeded from the vectors
 make fuzz-dispatcher  # libFuzzer on the whole core on the simulator (docs/testing.md)

@@ -5,6 +5,7 @@
 /// critical section and the reset services.
 /// @ingroup kite_ports
 
+#include "core/longest_span.h"
 #include "hal/platform_hal.h"
 
 #include <cstdint>
@@ -71,17 +72,23 @@ class Nrf52840Platform final : public hal::PlatformHal {
   [[nodiscard]] uint32_t longest_critical_entry() const { return critical_max_entry_; }
   /// Where the longest section was left, as longest_critical_entry() for the exit_critical() call.
   [[nodiscard]] uint32_t longest_critical_exit() const { return critical_max_exit_; }
+  /// The longest run of the TIMER3 handler so far, from its entry to its exit (the timer queue's whole pass, the
+  /// callbacks of the due timers included), in µs; `what()` is the alarm callback it ran. Development builds measure
+  /// it with two clock reads per run. The handler is never preempted by the RADIO handler (same priority), so the
+  /// span is the handler's own.
+  [[nodiscard]] static const core::LongestSpan &longest_timer3() { return timer3_span_; }
 #endif
 
  private:
   bridle::ResetCause reset_cause_{
       bridle::ResetCause::POWER_ON};  ///< From the core's captured RESETREAS, set by begin().
 #ifdef KITE_DEV
-  uint32_t critical_entry_us_{0};   ///< When the outermost critical section began, on the `t_us` clock.
-  uint32_t critical_max_us_{0};     ///< The longest outermost section so far, in µs.
-  uint32_t critical_entry_pc_{0};   ///< The enter_critical() caller of the outermost section running now.
-  uint32_t critical_max_entry_{0};  ///< The enter_critical() caller of the longest section so far.
-  uint32_t critical_max_exit_{0};   ///< The exit_critical() caller of the longest section so far.
+  uint32_t critical_entry_us_{0};         ///< When the outermost critical section began, on the `t_us` clock.
+  uint32_t critical_max_us_{0};           ///< The longest outermost section so far, in µs.
+  uint32_t critical_entry_pc_{0};         ///< The enter_critical() caller of the outermost section running now.
+  uint32_t critical_max_entry_{0};        ///< The enter_critical() caller of the longest section so far.
+  uint32_t critical_max_exit_{0};         ///< The exit_critical() caller of the longest section so far.
+  static core::LongestSpan timer3_span_;  ///< The longest TIMER3 handler run, see longest_timer3().
 #endif
 };
 

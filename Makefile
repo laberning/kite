@@ -140,6 +140,10 @@ unit-test-asan:
 unit-test-probe:
 	@$(MAKE) --no-print-directory -j$(shell nproc) HOST_VARIANT=probe HOST_EXTRA_FLAGS="-DKITE_RSSI_PROBE" host-run
 
+# The suite again with the development measurements compiled in (KITE_DEV: the timer callback span), own object tree.
+unit-test-dev:
+	@$(MAKE) --no-print-directory -j$(shell nproc) HOST_VARIANT=dev HOST_EXTRA_FLAGS="-DKITE_DEV=1" host-run
+
 clean-host:
 	rm -rf build/host
 
@@ -280,10 +284,11 @@ upload:
 # The files of a release under build/release/: one kite-<version>-<board>.uf2 per board, SHA256SUMS and the
 # release notes. RELEASE_TAG=vX.Y.Z refuses a build whose version is not that tag's (the release workflow sets it).
 RELEASE_TAG ?=
-# A measuring build (KITE_RSSI_PROBE, KITE_NRF_RSSI_SPIN) is never a release: make refuses before it builds one.
+# A measuring or development build (KITE_RSSI_PROBE, KITE_NRF_RSSI_SPIN, KITE_DEV: the handler-duration measurements
+# are in it) is never a release: make refuses before it builds one.
 ifneq ($(filter release-files,$(MAKECMDGOALS)),)
-ifneq ($(strip $(KITE_RSSI_PROBE)$(KITE_NRF_RSSI_SPIN)),)
-$(error release-files: KITE_RSSI_PROBE and KITE_NRF_RSSI_SPIN are for measuring builds and never released)
+ifneq ($(strip $(KITE_RSSI_PROBE)$(KITE_NRF_RSSI_SPIN)$(KITE_DEV)),)
+$(error release-files: KITE_RSSI_PROBE, KITE_NRF_RSSI_SPIN and KITE_DEV are for measuring builds and never released)
 endif
 endif
 release-files: build-all
@@ -303,12 +308,12 @@ logs:
 # === Composite targets ========================================================
 # .github/workflows/ci.yml runs `make check`, so every target below runs in CI too.
 lint: format-check yamllint clang-tidy include-graph script-test bridle-check docs-link-check docs-prose-check doxygen-check
-test: unit-test unit-test-asan unit-test-probe
+test: unit-test unit-test-asan unit-test-probe unit-test-dev
 check: lint test build-all conformance-sim session-replay
 
 # The name Home IO Control also accepts.
 test-unit: unit-test
 
 .PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
-	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 logs lint \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 logs lint \
 	test check test-unit

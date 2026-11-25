@@ -57,7 +57,7 @@ class FirmwareFlags(unittest.TestCase):
         self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n("KITE_RSSI_PROBE=1").stdout)
 
     def test_a_measuring_build_is_never_released(self):
-        for variables in (["KITE_RSSI_PROBE=1"], ["KITE_RSSI_PROBE=1", "KITE_NRF_RSSI_SPIN=1"]):
+        for variables in (["KITE_RSSI_PROBE=1"], ["KITE_RSSI_PROBE=1", "KITE_NRF_RSSI_SPIN=1"], ["KITE_DEV=1"]):
             result = subprocess.run(["make", "-n", "release-files", *variables], cwd=ROOT, capture_output=True,
                                     text=True, check=False)
             self.assertNotEqual(result.returncode, 0, variables)

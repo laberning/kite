@@ -54,6 +54,9 @@ constexpr uint32_t CCA_INTERRUPT = RADIO_INTENSET_EDEND_Msk;
 
 /// The PPI channels that stay enabled: the SFD and PHYEND timestamp captures.
 constexpr uint32_t PPI_CHANNELS_ALWAYS_ON = (1UL << PpiChannel::SYNC) | (1UL << PpiChannel::PHY_END);
+/// The PPI channel that captures the clock at a frame's `END`. It shares its capture register with the clear-channel
+/// check's RXEN compare; only models::nrf52840::EndCaptureGate switches it (through EndCaptureHw).
+constexpr uint32_t PPI_RX_END_CAPTURE = 1UL << PpiChannel::RX_END;
 /// The PPI channel of a timed transmission: the timer compare starts the transmitter.
 constexpr uint32_t PPI_TX_CHAIN = 1UL << PpiChannel::TX_START;
 /// The PPI channels of a clear-channel check: the timer compares start the receiver and the energy detect.
@@ -119,6 +122,28 @@ template<class Event, class Task> void connect(uint32_t channel, const Event &ev
   NRF_PPI->CH[channel].TEP = reinterpret_cast<uint32_t>(&task);
 }
 
+/// The registers of the END capture that models::nrf52840::EndCaptureGate drives: the PPI channel of the capture, and
+/// the clock timer's register it shares with the clear-channel check's compare.
+struct EndCaptureHw {
+  /// Switches the PPI channel `RADIO.END` -> `TIMER.CAPTURE[RX_END]`.
+  void end_capture_ppi(bool on) {
+    if (on)
+      NRF_PPI->CHENSET = PPI_RX_END_CAPTURE;
+    else
+      NRF_PPI->CHENCLR = PPI_RX_END_CAPTURE;
+  }
+  /// Reads the PPI enable register back: the write above has then reached the PPI, so a capture that was in flight has
+  /// landed and none follows.
+  void settle() {
+    (void) NRF_PPI->CHEN;
+    __DSB();
+  }
+  /// `TIMER.CC[RX_END]`, which is also `CC[CCA_RXEN]`.
+  void write_register(uint32_t value_us) { TIMER->CC[ClockChannel::RX_END] = value_us; }
+  /// The compare of the clear-channel check has fired.
+  bool compare_event_set() { return TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN] != 0; }
+};
+
 /// Clears the radio's events a new state must not see old.
 void clear_events() {
   RADIO->EVENTS_END = 0;
@@ -167,11 +192,14 @@ void Radio802154::begin() {
   // interrupt latency never enters them.
   connect(PpiChannel::SYNC, RADIO->EVENTS_ADDRESS, TIMER->TASKS_CAPTURE[ClockChannel::SYNC]);
   connect(PpiChannel::PHY_END, RADIO->EVENTS_PHYEND, TIMER->TASKS_CAPTURE[ClockChannel::PHY_END]);
+  connect(PpiChannel::RX_END, RADIO->EVENTS_END, TIMER->TASKS_CAPTURE[ClockChannel::RX_END]);  // enabled by receiving
   // The timed starts.
   connect(PpiChannel::TX_START, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_TXEN);
   connect(PpiChannel::CCA_RXEN, TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN], RADIO->TASKS_RXEN);
   connect(PpiChannel::CCA_ED, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_EDSTART);
   NRF_PPI->CHENCLR = PPI_TX_CHAIN | PPI_CCA_CHAIN;
+  EndCaptureHw end_hw;
+  end_gate_.disable_capture(end_hw);
   NRF_PPI->CHENSET = PPI_CHANNELS_ALWAYS_ON;
 
   clear_events();
@@ -238,7 +266,12 @@ void Radio802154::restore_crc_() {
 
 void Radio802154::cancel_scheduled_() {
   restore_crc_();
+  // The END capture is off before anything can arm a check's compare in the register they share, and the check is
+  // no longer pending once its chain is off.
+  EndCaptureHw end_hw;
+  end_gate_.disable_capture(end_hw);
   NRF_PPI->CHENCLR = PPI_TX_CHAIN | PPI_CCA_CHAIN;
+  end_gate_.cancel_compare();
   RADIO->INTENCLR = CCA_INTERRUPT;
   awaiting_disabled_ = false;
 }
@@ -251,6 +284,10 @@ void Radio802154::start_receiver_(uint32_t freq_hz) {
   listen_asked_us_ = clock_.now_us();                         // the settle of a reading counts from here
   RADIO->FREQUENCY = model::frequency_register(freq_hz);      // decision point: the next RXEN
   RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);  // decision point: the next START
+  // The END capture is on before the events are cleared: an `END` that sets its flag after the clear then has a
+  // capture, and one before it is cleared with the abandoned frame it belongs to.
+  EndCaptureHw end_hw;
+  end_gate_.enable_capture(end_hw, listen_asked_us_);
   clear_events();
   set_receive_shorts_();
   if (radio_disabled()) {
@@ -353,7 +390,8 @@ void Radio802154::transmit(const hal::TxRequest &request) {
     // ED_WINDOW_US, and the EDEND interrupt decides.
     RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
     RADIO->EDCNT = model::ED_COUNT_REGISTER;
-    TIMER->CC[ClockChannel::CCA_RXEN] = plan.rxen_us;
+    EndCaptureHw end_hw;
+    end_gate_.arm_compare(end_hw, plan.rxen_us);  // the END capture is off before the compare is written
     TIMER->CC[ClockChannel::TX_START] = plan.ed_us;
     TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN] = 0;
     TIMER->EVENTS_COMPARE[ClockChannel::TX_START] = 0;
@@ -390,6 +428,13 @@ void Radio802154::arm_transmit_(uint32_t txen_us) {
     awaiting_disabled_ = true;
     request_disable();
   }
+  // A receiver that follows the frame is on before the handler can run for the frame's end: its first END is captured
+  // even when the handler is held off. The gate refuses while a check's compare is armed (on_cca_sample_() releases
+  // it), and the frames are then counted lost.
+  if (tx_then_rx_) {
+    EndCaptureHw end_hw;
+    end_gate_.enable_capture(end_hw, clock_.now_us());
+  }
   NRF_PPI->CHENSET = PPI_TX_CHAIN;
 }
 
@@ -408,6 +453,8 @@ void Radio802154::on_disabled_for_transmit_() {
 void Radio802154::on_cca_sample_() {
   RADIO->INTENCLR = CCA_INTERRUPT;
   NRF_PPI->CHENCLR = PPI_CCA_CHAIN;
+  EndCaptureHw end_hw;
+  end_gate_.compare_done(end_hw);  // after the chain is off: the compare has fired, its register is free again
   const uint32_t state = radio_state();
   if (state != RADIO_STATE_STATE_Rx && state != RADIO_STATE_STATE_RxIdle) {
     mode_ = Mode::IDLE;
@@ -457,61 +504,138 @@ void Radio802154::on_transmit_end_() {
 
 // === Receiving ===
 
+void Radio802154::on_receive_start_() {
+  frame_active_ = true;
+  stamp_us_ = TIMER->CC[ClockChannel::SYNC];
+  // The PHR is in RAM by FRAMESTART, so the core knows the length before the PSDU arrives.
+  const uint8_t phr = rx_buffer_[0];
+  // FRAMESTART is the PHR, one byte after the SFD that stamped the clock.
+  note_rx_latency_(stamp_us_ + ieee::PHR_BYTES * ieee::BYTE_US);
+  events_->on_frame_start(index_, stamp_us_, ieee::rx_end_deadline_us(stamp_us_, phr), phr);
+}
+
+void Radio802154::note_rx_latency_([[maybe_unused]] uint32_t due_us) {
+#ifdef KITE_DEV
+  // How long the handler took to come for an event that was due at due_us. A lower bound when the handler found two
+  // frames' events set (the hardware stamp is the later frame's).
+  const uint32_t now_us = clock_.now_us();
+  if (!core::is_before(now_us, due_us) && core::elapsed_us(due_us, now_us) > rx_latency_max_us_)
+    rx_latency_max_us_ = core::elapsed_us(due_us, now_us);
+#endif
+}
+
+void Radio802154::on_receive_lost_(uint32_t sync_us) {
+  frame_active_ = false;
+#ifdef KITE_DEV
+  rx_lost_++;
+#endif
+  events_->on_frame_lost(index_, sync_us);
+}
+
 void Radio802154::on_receive_end_() {
   frame_active_ = false;
-  const uint8_t phr = rx_buffer_[0];
-  const uint32_t sync_us = TIMER->CC[ClockChannel::SYNC];
+  // The END capture is read after the END flag the handler saw: it is then this END's or a later one's, never an
+  // older one. It is how late the handler is for this frame, and, when older than the frame's stamp, the proof that the
+  // stamp is a later frame's.
+  const uint32_t end_us = TIMER->CC[ClockChannel::RX_END];
+  // A flag with no capture of its own (the channel was off when the frame ended) leaves the register holding the
+  // compare of a check, an older capture or the marker: the frame cannot be judged, so it is counted lost.
+  const bool end_known = end_gate_.capture_valid(end_us);
+  if (end_known && !core::is_before(end_us, stamp_us_))
+    note_rx_latency_(end_us);
+  // The shortcut END -> START has restarted the receiver, so the next frame can overwrite what is read here: its SFD
+  // stamps the clock and the RSSI sample 32 µs before its PHR reaches the buffer. Everything is read first, in the
+  // order the next frame overwrites it (the buffer, the sample, then the stamp), and only then judged: a frame the next
+  // one reached is counted lost, never reported with the other's bytes. An `END` capture older than the stamp says the
+  // stamp was taken after the next frame's SFD and this frame is the one before it.
+  uint8_t frame_bytes[BUFFER_SIZE];
+  std::memcpy(frame_bytes, rx_buffer_, sizeof(frame_bytes));
+  const int8_t rssi_dbm = model::rssi_dbm(static_cast<uint8_t>(RADIO->RSSISAMPLE));
+  const bool fcs_ok = (RADIO->CRCSTATUS & RADIO_CRCSTATUS_CRCSTATUS_Msk) != 0;
+  const uint32_t captured_us = TIMER->CC[ClockChannel::SYNC];
+  if (!end_known || model::rx_frame_overwritten(stamp_us_, captured_us, RADIO->EVENTS_FRAMESTART != 0, end_us)) {
+    on_receive_lost_(model::lost_frame_t_us(true, stamp_us_, captured_us));
+    return;
+  }
+  const uint8_t phr = frame_bytes[0];
   if (phr < PHR_MIN || phr > PHR_MAX) {
     // The length field is nonsense: the frame cannot be one. The core hears of it and listens afresh.
-    events_->on_rx_abort(index_, sync_us, static_cast<uint8_t>(bridle::RxAbortReason::BAD_PHR));
+    events_->on_rx_abort(index_, stamp_us_, static_cast<uint8_t>(bridle::RxAbortReason::BAD_PHR));
     return;
   }
   hal::RxFrame frame;
-  frame.t_us = sync_us;
+  frame.t_us = stamp_us_;
   frame.freq_hz = freq_hz_;
-  frame.psdu = &rx_buffer_[1];
+  frame.psdu = &frame_bytes[1];
   frame.len = phr;
-  frame.rssi_dbm = model::rssi_dbm(static_cast<uint8_t>(RADIO->RSSISAMPLE));
-  const bool fcs_ok = (RADIO->CRCSTATUS & RADIO_CRCSTATUS_CRCSTATUS_Msk) != 0;
+  frame.rssi_dbm = rssi_dbm;
   frame.crc = fcs_ok ? bridle::CrcState::OK : bridle::CrcState::BAD;
   // The radio stores the payload and then a link-quality byte, not the FCS (see "Received frames in
   // RAM" in the model); the FCS goes back in its place so `rx` carries the PSDU as the spec says.
   const size_t payload_len = phr - ieee::FCS_LEN;
-  frame.lqi = model::lqi_from_register(rx_buffer_[1 + payload_len], phr);  // diagnostic only (spec §3.2)
-  const uint16_t fcs = model::reconstruct_fcs(&rx_buffer_[1], payload_len, fcs_ok);
-  rx_buffer_[1 + payload_len] = static_cast<uint8_t>(fcs & 0xFF);
-  rx_buffer_[2 + payload_len] = static_cast<uint8_t>(fcs >> 8);
+  frame.lqi = model::lqi_from_register(frame_bytes[1 + payload_len], phr);  // diagnostic only (spec §3.2)
+  const uint16_t fcs = model::reconstruct_fcs(&frame_bytes[1], payload_len, fcs_ok);
+  frame_bytes[1 + payload_len] = static_cast<uint8_t>(fcs & 0xFF);
+  frame_bytes[2 + payload_len] = static_cast<uint8_t>(fcs >> 8);
   events_->on_frame_end(index_, frame);
+}
+
+void Radio802154::take_rx_step_(model::RxStep step) {
+  switch (step) {
+    case model::RxStep::START:
+      on_receive_start_();
+      break;
+    case model::RxStep::DELIVER:
+      on_receive_end_();
+      break;
+    case model::RxStep::LOST:
+      on_receive_lost_(model::lost_frame_t_us(frame_active_, stamp_us_, TIMER->CC[ClockChannel::SYNC]));
+      break;
+    case model::RxStep::NONE:
+      break;
+  }
 }
 
 // === Interrupt ===
 
 void Radio802154::handle_interrupt_() {
-  if (RADIO->EVENTS_FRAMESTART != 0) {
+  // The receive events are flags, and the END of a frame can be set together with the FRAMESTART of the next one (the
+  // handler was held off for the gap between them). Both are read, then cleared, and model::rx_plan() orders them: a
+  // FRAMESTART looked at first and ignored while a frame is open would lose the next frame's start, and its END would
+  // reach the core with no frame open. FRAMESTART is read first: its flag set implies the END before it is set
+  // already. Only a flag read as set is cleared, so an event that arrives between the read and the clear is kept for
+  // the next pass instead of being wiped unseen.
+#ifdef KITE_DEV
+  const uint32_t entry_us = clock_.now_us();
+  uintptr_t served = 0;  // the events this run takes, named for longest_handler()
+#endif
+  const bool framestart = RADIO->EVENTS_FRAMESTART != 0;
+  const bool end = RADIO->EVENTS_END != 0;
+#ifdef KITE_DEV
+  served |= (framestart ? HANDLER_FRAMESTART : 0) | (end ? HANDLER_END : 0);
+#endif
+  if (framestart)
     RADIO->EVENTS_FRAMESTART = 0;
-    if (mode_ == Mode::RX && !frame_active_) {
-      frame_active_ = true;
-      const uint32_t sync_us = TIMER->CC[ClockChannel::SYNC];
-      // The PHR is in RAM by FRAMESTART, so the core knows the length before the PSDU arrives.
-      const uint8_t phr = rx_buffer_[0];
-      events_->on_frame_start(index_, sync_us, ieee::rx_end_deadline_us(sync_us, phr), phr);
-    } else if (mode_ == Mode::TX && tx_then_rx_) {
-      // The transmission's START has latched its buffer, so the receive buffer can be named now, a frame's length
-      // before the last bit. Left to the PHYEND interrupt, a handler held off past the receiver's ramp-up (a
-      // critical section, ADR 0005) would let the shortcut chain start receiving into the transmit buffer.
-      RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
-    }
-  }
+  if (end)
+    RADIO->EVENTS_END = 0;
   // END is the end of the memory access (the frame is in RAM, the FCS checked): what a received frame
   // waits for. PHYEND is the last bit on the air: what a transmission ends with. A transmission's END
   // comes about a symbol earlier, and a radio switched off at END can lose the last bits.
-  if (RADIO->EVENTS_END != 0) {
-    RADIO->EVENTS_END = 0;
-    if (mode_ == Mode::RX)
-      on_receive_end_();
+  if (mode_ == Mode::RX) {
+    const model::RxPlan plan = model::rx_plan(frame_active_, framestart, end);
+    take_rx_step_(plan.first);
+    take_rx_step_(plan.second);
+  } else if (framestart && mode_ == Mode::TX && tx_then_rx_) {
+    // The transmission's START has latched its buffer, so the receive buffer can be named now, a frame's length
+    // before the last bit. Left to the PHYEND interrupt, a handler held off past the receiver's ramp-up (a
+    // critical section, ADR 0005) would let the shortcut chain start receiving into the transmit buffer.
+    RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
   }
   if (RADIO->EVENTS_PHYEND != 0) {
     RADIO->EVENTS_PHYEND = 0;
+#ifdef KITE_DEV
+    served |= HANDLER_PHYEND;
+#endif
     if (mode_ == Mode::TX)
       on_transmit_end_();
   }
@@ -519,15 +643,24 @@ void Radio802154::handle_interrupt_() {
     RADIO->EVENTS_RSSIEND = 0;  // the sample every received frame starts: nobody waits for it
   if (RADIO->EVENTS_EDEND != 0) {
     RADIO->EVENTS_EDEND = 0;
+#ifdef KITE_DEV
+    served |= HANDLER_EDEND;
+#endif
     if (mode_ == Mode::CCA)
       on_cca_sample_();
   }
   if (RADIO->EVENTS_DISABLED != 0) {
     RADIO->EVENTS_DISABLED = 0;
+#ifdef KITE_DEV
+    served |= HANDLER_DISABLED;
+#endif
     if (awaiting_disabled_)
       on_disabled_for_transmit_();
   }
   (void) RADIO->EVENTS_DISABLED;  // read back so the cleared events are not seen again on return
+#ifdef KITE_DEV
+  longest_handler_.record(entry_us, clock_.now_us(), served);
+#endif
 }
 
 void Radio802154::on_interrupt() {

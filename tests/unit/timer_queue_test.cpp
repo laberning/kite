@@ -157,3 +157,41 @@ TEST_F(TimerQueueTest, ClearCancelsEverything) {
 }
 
 }  // namespace
+
+#ifdef KITE_DEV
+// === The development measurement of the longest callback (built with KITE_DEV, `make unit-test-dev`) ===
+
+namespace {
+
+/// A timer callback that takes @c take_us on the fake clock when it runs.
+struct SlowCallback {
+  FakePlatform *platform;
+  uint32_t take_us;
+  static void run(void *self) {
+    auto *s = static_cast<SlowCallback *>(self);
+    s->platform->now_ += s->take_us;
+  }
+};
+
+TEST_F(TimerQueueTest, TheLongestCallbackIsMeasuredWithItsAddress) {
+  SlowCallback quick{&platform, 10}, slow{&platform, 250};
+  TimerQueue::Timer quick_timer(&SlowCallback::run, &quick), slow_timer(&SlowCallback::run, &slow);
+  EXPECT_EQ(queue.longest_callback().max_us(), 0U);
+  queue.arm(quick_timer, 100);
+  queue.arm(slow_timer, 200);
+  platform.advance(1000);
+  EXPECT_EQ(queue.longest_callback().max_us(), 250U);
+  EXPECT_EQ(queue.longest_callback().what(), reinterpret_cast<uintptr_t>(&SlowCallback::run));
+}
+
+TEST_F(TimerQueueTest, TheLongestCallbackIsMeasuredAcrossTheClockWrap) {
+  platform.now_ = 0xFFFFFF00U;
+  SlowCallback slow{&platform, 400};
+  TimerQueue::Timer timer(&SlowCallback::run, &slow);
+  queue.arm(timer, 0xFFFFFF10U);
+  platform.advance_to(0xFFFFFF10U + 1000);
+  EXPECT_EQ(queue.longest_callback().max_us(), 400U);
+}
+
+}  // namespace
+#endif
