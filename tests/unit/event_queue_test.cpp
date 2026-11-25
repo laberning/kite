@@ -101,22 +101,33 @@ TEST_F(EventQueueTest, EventsNeverTakeTheReservedSlots) {
   EXPECT_EQ(queue.free_slots(), REPLY_RESERVE);
 }
 
-TEST_F(EventQueueTest, QueuedRepliesDoNotShrinkTheAdvertisedDepth) {
+TEST_F(EventQueueTest, RepliesWaitingUnreadTakeFromTheEventsNotFromTheReserve) {
+  // Five replies unread: the events keep what is left of EVENT_CAPACITY, and the reserve stays free (ADR 0012).
   for (int i = 0; i < 5; i++)
     ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0));
   size_t queued = 0;
   while (push(RX, 0) == EventQueue::Push::QUEUED)
     queued++;
-  EXPECT_EQ(queued, EVENT_CAPACITY);  // rx_queue_depth events, with five replies waiting beside them
+  EXPECT_EQ(queued, EVENT_CAPACITY - 5);
+  EXPECT_EQ(queue.free_slots(), REPLY_RESERVE);
 }
 
-TEST_F(EventQueueTest, PoppingAReplyDoesNotMakeRoomForAnEvent) {
+TEST_F(EventQueueTest, AnEmptyQueueKeepsTheAdvertisedNumberOfEvents) {
+  size_t queued = 0;
+  while (push(RX, 0) == EventQueue::Push::QUEUED)
+    queued++;
+  EXPECT_EQ(queued, EVENT_CAPACITY) << "rx_queue_depth, as `ready` reports it";
+}
+
+TEST_F(EventQueueTest, PoppingMakesRoomForAnEventOnlyOnceTheQueueIsBelowTheEventCapacity) {
   fill_rx(EVENT_CAPACITY);
-  ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0));
+  ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0));  // a reply waits: the queue is one over EVENT_CAPACITY
   QueuedEvent out;
-  ASSERT_TRUE(queue.pop(out));  // the oldest is an rx: room for one event
-  EXPECT_EQ(push(RX, 99), EventQueue::Push::QUEUED);
-  EXPECT_EQ(push(RX, 100), EventQueue::Push::DROPPED);
+  ASSERT_TRUE(queue.pop(out));
+  EXPECT_EQ(push(LOG, 99), EventQueue::Push::DROPPED) << "back at EVENT_CAPACITY: still none for an event";
+  ASSERT_TRUE(queue.pop(out));
+  EXPECT_EQ(push(LOG, 100), EventQueue::Push::QUEUED);
+  EXPECT_EQ(push(LOG, 101), EventQueue::Push::DROPPED);
 }
 
 TEST_F(EventQueueTest, AcceptsCommandsOnlyWhileTheReserveIsFree) {
@@ -203,6 +214,88 @@ TEST_F(EventQueueTest, OtherFrameEventsAreDroppedLikeRx) {
   EXPECT_EQ(push(static_cast<uint8_t>(MsgType::FRAME_START), 0), EventQueue::Push::DROPPED);
   EXPECT_EQ(push(static_cast<uint8_t>(MsgType::RX_ABORT), 0), EventQueue::Push::DROPPED);
   EXPECT_EQ(stats.rx_overflow, 2U);
+}
+
+TEST_F(EventQueueTest, AFrameEventThatFindsNoRoomBehindUnreadRepliesIsCounted) {
+  // Replies pile up beyond the reserve when the host reads slowly: each command was accepted while the reserve was
+  // free, but the replies stay queued. Events then run out of room before they reach EVENT_CAPACITY.
+  constexpr size_t REPLIES = 2 * REPLY_RESERVE;
+  for (size_t i = 0; i < REPLIES; i++)
+    ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0));
+  size_t queued = 0;
+  size_t dropped = 0;
+  for (size_t i = 0; i < EVENT_CAPACITY; i++) {
+    if (push(RX, static_cast<uint8_t>(i)) == EventQueue::Push::QUEUED) {
+      queued++;
+    } else {
+      dropped++;
+    }
+  }
+  EXPECT_EQ(queued + REPLIES, EVENT_CAPACITY) << "the reserve is left free";
+  EXPECT_GT(dropped, 0U);
+  EXPECT_EQ(stats.rx_overflow, dropped) << "a frame event that is not queued is counted, whatever the reason";
+  EXPECT_EQ(queue.pending_overflow(), dropped);
+}
+
+// === The invariant of ADR 0012: an accepted command's reply always finds a slot ===
+
+TEST_F(EventQueueTest, AnAcceptedCommandsRepliesFindSlotsWhateverIsUnreadAndHoweverManyEventsFollow) {
+  // For every number of replies a slow host has left unread: a command is accepted while the reserve is free, a flood
+  // of events follows, and everything the command owes (REPLY_RESERVE replies: its own, a `tx_done` and an
+  // `error(radio_fault)` per radio) is queued afterwards.
+  for (size_t unread = 0; unread <= EVENT_QUEUE_CAPACITY; unread++) {
+    queue.clear();
+    size_t pushed = 0;
+    while (pushed < unread && queue.accepting_commands()) {  // each of these was accepted, and replied
+      ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0)) << unread;
+      pushed++;
+    }
+    if (!queue.accepting_commands())
+      continue;  // the host reads too slowly to be given another command: nothing is owed
+    for (size_t i = 0; i < 3 * EVENT_QUEUE_CAPACITY; i++)
+      push(i % 4 == 0 ? LOG : RX, static_cast<uint8_t>(i));
+    for (size_t i = 0; i < REPLY_RESERVE; i++)
+      EXPECT_TRUE(queue.push_reply(ERROR, nullptr, 0)) << "reply " << i << " with " << pushed << " unread";
+  }
+}
+
+TEST_F(EventQueueTest, NoReplyOwedToAnAcceptedCommandIsEverRefusedInARandomRunOfEventsRepliesAndReads) {
+  // A deterministic pseudo-random run of the host and the radios: events arrive in bursts, a command is taken only
+  // while accepting_commands(), replies are owed and queued later, the host reads some of the time.
+  uint32_t seed = 12345;
+  auto next = [&seed](uint32_t modulo) {
+    seed = seed * 1664525U + 1013904223U;
+    return (seed >> 16) % modulo;
+  };
+  size_t owed = 0;  // replies of accepted commands not queued yet
+  for (int step = 0; step < 20000; step++) {
+    switch (next(5)) {
+      case 0:  // a burst of events
+        for (uint32_t n = next(40); n > 0; n--)
+          push(next(3) == 0 ? LOG : RX, static_cast<uint8_t>(step));
+        break;
+      case 1:  // a command
+        if (queue.accepting_commands()) {
+          ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0)) << "the reply of an accepted command, step " << step;
+          // A `tx_done` or `error(radio_fault)` queued later; what is owed in all never exceeds REPLY_RESERVE - 1
+          // besides the reply of the command being taken (one `tx_done` and one fault per radio).
+          owed += next(REPLY_RESERVE - owed);
+        }
+        break;
+      case 2:  // something owed is queued
+        if (owed > 0) {
+          ASSERT_TRUE(queue.push_reply(ERROR, nullptr, 0)) << "an owed reply, step " << step;
+          owed--;
+        }
+        break;
+      default:  // the host reads
+        for (uint32_t n = next(6); n > 0; n--) {
+          QueuedEvent e;
+          queue.pop(e);
+        }
+        break;
+    }
+  }
 }
 
 TEST_F(EventQueueTest, OverflowMarkerIsQueuedOnceSpaceFrees) {

@@ -81,6 +81,16 @@ lands in the window by chance. The retune guard decides on the core's own knowle
 needs a "frame pending" question to the port; on the SX1262 a stale edge would make a waiting command wait for a frame
 that never reports, so it is not done.
 
+## The event queue and its reply reserve
+
+One queue of 32 slots carries everything the host is told, in the order it happened. Replies are never dropped:
+a command is taken only while `REPLY_RESERVE` (5) slots are free, and an event takes a slot only while the queue,
+replies included, holds fewer than `EVENT_CAPACITY` (27) entries, so the reserve is never the events' to take, however
+many replies the host leaves unread. `rx_queue_depth` in `ready` is `EVENT_CAPACITY`: the most events kept, fewer while
+replies wait ([ADR 0012](adr/0012-every-accepted-command-has-a-slot-for-its-reply.md)). What does not fit is dropped in
+a fixed order and counted: a `log` (`log_dropped`), then the newest frame event (`rx_overflow`, reported by a later
+`rx_overflow` event).
+
 ## Toolchain
 
 PlatformIO with the Adafruit nRF52 Arduino core, used for startup, USB CDC-ACM, the UF2 bootloader

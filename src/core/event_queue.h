@@ -25,7 +25,9 @@ static constexpr size_t MAX_RADIOS = 2;
 /// command, and per radio one `tx_done` for a transmission in flight and one unsolicited
 /// `error(radio_fault)` (a radio whose `tx_done` is still queued can fault outside a transmission).
 static constexpr size_t REPLY_RESERVE = 1 + (2 * MAX_RADIOS);
-/// Slots events (everything but replies) may occupy, reported in `ready` as `rx_queue_depth`.
+/// The queue length (events and replies together) up to which an event may take a slot, reported in `ready` as
+/// `rx_queue_depth`: the most events the queue keeps, with no reply waiting. Beyond it only replies take slots, so
+/// REPLY_RESERVE slots stay free whatever the host leaves unread (ADR 0012).
 static constexpr size_t EVENT_CAPACITY = EVENT_QUEUE_CAPACITY - REPLY_RESERVE;
 /// The longest body a queued event holds: an `rx` with a 127-byte PSDU is 140 bytes, and a `ready` at its
 /// largest (both info strings at their bound, a descriptor per radio, the queue depth and the reset cause) is 135.
@@ -58,13 +60,15 @@ struct QueuedEvent {
 /// serialised.
 ///
 /// **What is dropped when it is full** (spec §6). Replies (`ready`, `params_ack`, `ack`, `tx_done`,
-/// `error`, `rssi`, `stats`; the message types of `bridle::is_reply()`) use any free slot and are never dropped:
-/// accepting_commands() keeps REPLY_RESERVE slots free. Everything else stays within EVENT_CAPACITY slots, counted
-/// without the replies: `rx_queue_depth` is the number of events, whatever replies wait beside them. When that is
-/// reached, a `log` event is dropped (Stats::log_dropped); a frame event (`frame_start`, `rx`,
-/// `rx_abort`) first evicts the oldest queued `log`, and if there is none is itself dropped and
-/// counted (Stats::rx_overflow) so a later `rx_overflow` can report how many. A `log` therefore
-/// never takes the place of an `rx`.
+/// `error`, `rssi`, `stats`; the message types of `bridle::is_reply()`) use any free slot and are never dropped.
+/// The invariant (ADR 0012): every accepted command has a slot for its reply and for what it owes, whatever the host
+/// leaves unread. accepting_commands() takes a command only while REPLY_RESERVE slots are free, and an event takes a
+/// slot only while the queue, replies included, is shorter than EVENT_CAPACITY, so the reserve stays free of events
+/// however many replies wait unread. `rx_queue_depth` is therefore the most events the queue keeps; with replies
+/// waiting it keeps that many fewer. When no event slot is left, a `log` event is dropped (Stats::log_dropped); a
+/// frame event (`frame_start`, `rx`, `rx_abort`) first evicts the oldest queued `log`, and if there is none is itself
+/// dropped and counted (Stats::rx_overflow) so a later `rx_overflow` can report how many. A `log` therefore never
+/// takes the place of an `rx`.
 class EventQueue {
  public:
   /// A queue that counts its drops in @p stats.
@@ -117,8 +121,10 @@ class EventQueue {
   void clear();
 
  private:
-  /// True when an event (not a reply) may take one more slot.
-  [[nodiscard]] bool event_room_() const { return events_queued_ < EVENT_CAPACITY; }
+  /// True when an event (not a reply) may take one more slot: the queue, replies included, is shorter than
+  /// EVENT_CAPACITY. Replies queued by a host that reads slowly count, so they never push the slots owed to accepted
+  /// commands (REPLY_RESERVE) into the events' reach, and an event that is admitted always finds a slot.
+  [[nodiscard]] bool event_room_() const { return count_ < EVENT_CAPACITY; }
   /// Appends @p event's slot at the tail; the caller has checked there is a free slot.
   bool append_(uint8_t msg_type, const uint8_t *body, size_t len);
   /// Queues the pending `rx_overflow` if there is room for it.
@@ -136,8 +142,7 @@ class EventQueue {
   uint8_t head_{NONE};                       ///< Oldest queued slot.
   uint8_t tail_{NONE};                       ///< Newest queued slot.
   uint8_t free_head_{NONE};                  ///< First free slot.
-  size_t count_{0};                          ///< Slots in the queue chain.
-  size_t events_queued_{0};                  ///< Of those, the events (not replies): at most EVENT_CAPACITY.
+  size_t count_{0};                          ///< Slots in the queue chain, events and replies.
   uint32_t pending_overflow_{0};             ///< Frame events dropped, not yet reported.
 };
 

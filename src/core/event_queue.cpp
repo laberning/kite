@@ -26,7 +26,6 @@ void EventQueue::clear() {
   free_head_ = 0;
   head_ = tail_ = NONE;
   count_ = 0;
-  events_queued_ = 0;
   pending_overflow_ = 0;
 }
 
@@ -48,8 +47,6 @@ bool EventQueue::append_(uint8_t msg_type, const uint8_t *body, size_t len) {
   }
   tail_ = index;
   count_++;
-  if (!bridle::is_reply(msg_type))
-    events_queued_++;
   return true;
 }
 
@@ -74,8 +71,6 @@ void EventQueue::unlink_(uint8_t index, uint8_t prev) {
   }
   if (tail_ == index)
     tail_ = prev;
-  if (!bridle::is_reply(slots_[index].msg_type))
-    events_queued_--;
   next_[index] = free_head_;
   free_head_ = index;
   count_--;
