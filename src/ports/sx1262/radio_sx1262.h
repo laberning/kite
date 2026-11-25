@@ -34,9 +34,6 @@ static constexpr uint16_t DIO1_SILENT =
     5;  ///< The chip raised `TxDone` but DIO1 gave no edge: the line is not connected.
 }  // namespace fault
 
-/// How long the cached RSSI of a receiving radio may be before poll() reads it again, in µs.
-static constexpr uint32_t RSSI_REFRESH_US = 1000;
-
 /// @brief The SX1262 behind a SpiBus.
 ///
 /// **Intent, not calls.** The core calls receive(), idle() and transmit() from timer callbacks and
@@ -64,9 +61,16 @@ static constexpr uint32_t RSSI_REFRESH_US = 1000;
 /// for the model's start-up and RSSI settle, and a reading at or above the threshold is reported with
 /// on_tx_busy() and leaves the chip receiving on that frequency with `then_rx`, in standby otherwise.
 ///
+/// **Signal readings.** request_rssi() stores the wish like the other intents; poll() reads `GetRssiInst` once the
+/// receiver has listened for the model's start-up and RSSI settle (`RX_START_US` plus `RSSI_SETTLE_US` after
+/// `SetRx`, and not before the post-transmission settle after a `then_rx`), and reports it with
+/// CoreEvents::on_rssi(). Nothing is cached: the reading is taken after the request, on the frequency the chip is
+/// tuned to, also right after a retune or a transmission and on a channel listened on for a long time. A request
+/// that arrives while a frame is being received is answered during the frame.
+///
 /// **Faults.** A BUSY timeout, or device errors after the start-up, is reported with on_radio_fault(); the
-/// radio is then idle and ignores intents until the device restarts. (A restart from set_profile() would
-/// block inside the core's critical section.)
+/// radio is then idle and ignores intents until the device restarts, and answers a signal reading asked of it with
+/// the same fault. (A restart from set_profile() would block inside the core's critical section.)
 class RadioSx1262 final : public hal::RadioHal {
  public:
   /// A port on @p bus for the module described by @p board; @p platform provides the clock and the
@@ -93,9 +97,8 @@ class RadioSx1262 final : public hal::RadioHal {
   int8_t set_tx_power(int8_t requested_dbm) override;
   void idle() override;
   void receive(uint32_t freq_hz) override;
-  /// The RSSI the port read last, at most RSSI_REFRESH_US old, while the chip receives; -127 dBm, below the
-  /// chip's range, until the first reading of a reception.
-  bool read_rssi(int8_t &dbm) override;
+  /// Stores the request; poll() answers it (see the class comment).
+  void request_rssi() override;
   /// True while a frame is open and its end edge is captured but not yet read: the core's end timer then waits
   /// instead of aborting a frame that ended in time.
   [[nodiscard]] bool rx_end_pending() override { return in_frame_ && bus_.dio1_edge_pending(); }
@@ -152,6 +155,8 @@ class RadioSx1262 final : public hal::RadioHal {
   void finish_cca_();
   /// The RSSI of the chip right now in dBm (`GetRssiInst`).
   bool read_rssi_now_(int8_t &dbm);
+  /// The open request's reading is due: reads it and reports it to the core.
+  void answer_rssi_();
   /// Reads and clears the IRQ word. @return false on a fault.
   bool read_irq_(uint16_t &irq);
   /// Handles one DIO1 edge captured at @p t_us.
@@ -169,6 +174,7 @@ class RadioSx1262 final : public hal::RadioHal {
   hal::CoreEvents *events_{nullptr};  ///< The core, once attached.
   uint8_t index_{0};                  ///< The index the core knows the radio by.
   bool faulted_{false};               ///< A fault was reported and the radio ignores intents.
+  uint16_t fault_code_{0};            ///< The code of that fault; a reading asked for afterwards is answered with it.
   hal::GfskConfig config_;            ///< The applied modem params; zero fields are not set yet.
   bool modem_dirty_{true};            ///< The chip does not have @ref config_ yet.
   bool packet_dirty_{true};           ///< The chip's packet params are not the receiver's (a frame's, or none yet).
@@ -186,12 +192,11 @@ class RadioSx1262 final : public hal::RadioHal {
   uint32_t tx_deadline_us_{0};        ///< When a transmission in flight is overdue, on the `t_us` clock.
   uint32_t tx_settx_done_us_{
       0};  ///< When the `SetTx` transfer completed, on the `t_us` clock: the frame's start is derived from it.
-  uint32_t sync_us_{0};       ///< When the sync word of the frame being received ended.
-  uint32_t preamble_us_{0};   ///< When the preamble of the frame being received was detected.
-  bool in_frame_{false};      ///< A sync word was reported and the capture has not completed.
-  int8_t rssi_dbm_{0};        ///< The last RSSI read while receiving.
-  uint32_t rssi_read_us_{0};  ///< When it was read.
-  bool rssi_valid_{false};    ///< @ref rssi_dbm_ holds a reading of this reception.
+  uint32_t sync_us_{0};         ///< When the sync word of the frame being received ended.
+  uint32_t preamble_us_{0};     ///< When the preamble of the frame being received was detected.
+  bool in_frame_{false};        ///< A sync word was reported and the capture has not completed.
+  bool rssi_requested_{false};  ///< request_rssi() was called and not answered yet.
+  uint32_t rssi_due_us_{0};     ///< Not before this time on the `t_us` clock is the receiver's reading trusted.
 };
 
 }  // namespace kite::ports::sx1262

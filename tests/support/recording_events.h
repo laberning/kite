@@ -42,6 +42,7 @@ class RecordingEvents : public hal::CoreEvents {
   void on_rx_abort(uint8_t, uint32_t, uint8_t) override {}
   void on_tx_frame_done(uint8_t, uint32_t start_us, uint32_t end_us) override { done.emplace_back(start_us, end_us); }
   void on_tx_busy(uint8_t, int8_t energy_dbm) override { busy.push_back(energy_dbm); }
+  void on_rssi(uint8_t, int8_t dbm) override { readings.push_back(dbm); }
   void on_radio_fault(uint8_t, uint16_t code) override { faults.push_back(code); }
 
   std::vector<uint32_t> preambles;                    ///< on_preamble times.
@@ -50,6 +51,7 @@ class RecordingEvents : public hal::CoreEvents {
   std::vector<Received> ends;                         ///< Frames delivered.
   std::vector<std::pair<uint32_t, uint32_t>> done;    ///< on_tx_frame_done: start, end.
   std::vector<int8_t> busy;                           ///< on_tx_busy levels.
+  std::vector<int8_t> readings;                       ///< on_rssi levels.
   std::vector<uint16_t> faults;                       ///< on_radio_fault codes.
   std::function<void()> during_frame_end;             ///< Runs inside on_frame_end, after it was recorded.
 };

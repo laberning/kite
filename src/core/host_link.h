@@ -26,6 +26,9 @@ class CommandHandler {
   /// the interrupts for the sum of them. Never blocks. @p message views into the deframer and is valid
   /// only during the call.
   virtual void handle_command(const codec::Message &message) = 0;
+  /// True when the handler can take the next command now. A command that cannot be answered at once (a `get_rssi`
+  /// that waits for its reading) makes it false until it is answered, so no later reply overtakes it (spec §2.2).
+  [[nodiscard]] virtual bool ready_for_command() const = 0;
   /// The host link was released (@p takeover false: its USB port closed) or taken over by another link's `hello`
   /// (@p takeover true). Takes the protocol state back to a boot's, as Dispatcher::reset_protocol_state()
   /// describes. Called outside any critical section, before the `hello` of a takeover is handled.
@@ -60,10 +63,10 @@ class CommandHandler {
 /// was there from the start.
 ///
 /// **Backpressure.** A command is taken from a link only while the event queue can hold its reply
-/// (EventQueue::accepting_commands()) and, on the non-host link, while its `link_in_use` answer can
-/// be staged. Otherwise the link's bytes wait in the link's own buffer, so a host that stops reading
-/// stalls its own commands and never causes a reply to be lost. A link that accepts only part of a
-/// frame keeps the rest staged and is offered it again on the next pass.
+/// (EventQueue::accepting_commands()), the handler is ready for one (CommandHandler::ready_for_command()) and, on the
+/// non-host link, while its `link_in_use` answer can be staged. Otherwise the link's bytes wait in the link's own
+/// buffer, so a host that stops reading stalls its own commands and never causes a reply to be lost. A link that
+/// accepts only part of a frame keeps the rest staged and is offered it again on the next pass.
 class HostLinks {
  public:
   /// Links a build can have: UART and USB.
@@ -98,6 +101,9 @@ class HostLinks {
   /// True when nothing is left to write: the event queue and every link's staged frame are empty, and
   /// every link's transmitter has sent what it took.
   [[nodiscard]] bool drained() const;
+  /// The largest hal::LinkHal::tx_withhold_max_ms() of the links: how long the staged bytes may legitimately wait
+  /// before a link takes them. Feeds Dispatcher::service_reboot().
+  [[nodiscard]] uint32_t tx_withhold_max_ms() const;
 
   /// True when the host link is silent for at least CLAIM_EXPIRY_MS: only a `hello` on another link takes it.
   [[nodiscard]] bool host_expired() const { return expired_; }

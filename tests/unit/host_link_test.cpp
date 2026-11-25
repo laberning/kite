@@ -38,8 +38,10 @@ class Recorder : public CommandHandler {
     }
   }
   void reset_protocol_state(bool takeover) override { resets.push_back(takeover); }
-  std::vector<bool> resets;    ///< The `takeover` argument of every reset_protocol_state() call.
-  std::vector<uint8_t> seqs;   ///< `seq` of every command handled.
+  [[nodiscard]] bool ready_for_command() const override { return ready; }
+  bool ready{true};           ///< What ready_for_command() answers: false while a command of the handler is unanswered.
+  std::vector<bool> resets;   ///< The `takeover` argument of every reset_protocol_state() call.
+  std::vector<uint8_t> seqs;  ///< `seq` of every command handled.
   std::vector<uint8_t> types;  ///< `msg_type` of every command handled.
   uint32_t depth_at_call{0};   ///< Critical-section depth during the last call.
   int replies{1};              ///< Replies queued per command.
@@ -366,6 +368,21 @@ TEST_F(HostLinksTest, ACommandWaitsWhileTheQueueCannotHoldItsReply) {
   }
   pass();
   EXPECT_EQ(handler.seqs.size(), handled + 1);
+}
+
+TEST_F(HostLinksTest, ACommandWaitsWhileTheHandlerIsNotReadyForOne) {
+  uart.inject(hello(1));
+  pass();                 // host link chosen
+  handler.ready = false;  // an earlier command still waits for its answer (a get_rssi for its reading)
+  const size_t handled = handler.seqs.size();
+  uart.inject(hello(2));
+  pass();
+  pass();
+  EXPECT_EQ(handler.seqs.size(), handled);  // held in the link, so no reply can overtake the open one
+  handler.ready = true;
+  pass();
+  ASSERT_EQ(handler.seqs.size(), handled + 1);
+  EXPECT_EQ(handler.seqs.back(), 2);
 }
 
 TEST_F(HostLinksTest, NoReplyIsLostWhileTheHostDoesNotRead) {

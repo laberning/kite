@@ -26,6 +26,7 @@ void Scan::configure(const codec::RxScan &command) {
 uint32_t Scan::begin() {
   assert(count_ > 0);
   running_ = true;
+  hop_held_ = false;
   index_ = 0;
   due_us_ = platform_.now_us() + dwell_us_;
   timers_.arm(timer_, due_us_);
@@ -34,6 +35,7 @@ uint32_t Scan::begin() {
 
 void Scan::end() {
   running_ = false;
+  hop_held_ = false;
   timers_.cancel(timer_);
 }
 
@@ -47,6 +49,13 @@ void Scan::on_frame_end() {
   timers_.arm(timer_, due_us_);  // also when the timer had fired during the frame and lies idle
 }
 
+void Scan::on_reading_done() {
+  if (!running_ || !hop_held_)
+    return;
+  hop_held_ = false;
+  on_timer_();  // the dwell was extended by the reading's time, once; the next one is a full dwell again
+}
+
 void Scan::timer_thunk(void *self) { static_cast<Scan *>(self)->on_timer_(); }
 
 void Scan::on_timer_() {
@@ -55,6 +64,13 @@ void Scan::on_timer_() {
   if (listener_.frame_arriving()) {
     return;  // the frame's end re-arms the timer: it starts a hold, or lets this hop go on
   }
+  if (listener_.reading_open()) {
+    // Retuning now would restart the receiver and the reading with it, so a dwell shorter than the receiver's
+    // settle would never yield one: the hop waits for the reading, and on_reading_done() lets it go on.
+    hop_held_ = true;
+    return;
+  }
+  hop_held_ = false;
   index_ = static_cast<uint8_t>((index_ + 1U) % count_);
   due_us_ = platform_.now_us() + dwell_us_;
   timers_.arm(timer_, due_us_);

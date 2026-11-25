@@ -4,6 +4,7 @@
 
 #include "ports/nrf52840/uarte_link.h"
 
+#include "core/time.h"
 #include "ports/nrf52840/peripherals.h"
 
 #include <Arduino.h>
@@ -120,11 +121,10 @@ size_t UarteLink::read(uint8_t *buffer, size_t capacity) {
 }
 
 size_t UarteLink::write(const uint8_t *data, size_t length) {
-  if (tx_busy_) {
-    if (UART->EVENTS_ENDTX == 0)
-      return 0;
-    tx_busy_ = false;
-  }
+  // The next transfer may start as soon as the previous one's last byte has been handed to the transmitter (ENDTX):
+  // the stop-bit wait of tx_idle() is for the reboot drain only and never delays a transfer.
+  if (tx_busy_ && UART->EVENTS_ENDTX == 0)
+    return 0;
   const size_t accepted = std::min(length, TX_CAPACITY);
   if (accepted == 0)
     return 0;
@@ -134,10 +134,30 @@ size_t UarteLink::write(const uint8_t *data, size_t length) {
   UART->TXD.MAXCNT = accepted;
   UART->TASKS_STARTTX = 1;
   tx_busy_ = true;
+  endtx_seen_ = false;
   return accepted;
 }
 
-bool UarteLink::tx_idle() const { return !tx_busy_ || UART->EVENTS_ENDTX != 0; }
+bool UarteLink::tx_idle() const {
+  if (!tx_busy_)
+    return true;
+  if (UART->EVENTS_ENDTX == 0)
+    return false;
+  // ENDTX says the last byte was handed to the transmitter ("Last TX byte transmitted"); the local nRF52840
+  // headers do not say that its stop bit has left the pin, and TXSTOPPED ("Transmitter stopped") carries no such
+  // statement either. So one character time is waited from the moment ENDTX is first seen, which is never before
+  // it happened, so the wait is at least one character after it.
+  if (!endtx_seen_) {
+    endtx_seen_ = true;
+    endtx_seen_us_ = clock_.now_us();
+  }
+  if (core::elapsed_us(endtx_seen_us_, clock_.now_us()) < TX_CHAR_US)
+    return false;
+  // Latched until the next write(): the 32-bit difference from a stale endtx_seen_us_ would otherwise fall below
+  // TX_CHAR_US again once per wrap of the clock (about 71 minutes) on a link that sends nothing more.
+  tx_busy_ = false;
+  return true;
+}
 
 void UarteLink::handle_interrupt_() {
   // ENDRX before RXSTARTED: when both are pending the buffer that ended must be emptied and

@@ -32,6 +32,11 @@ static constexpr int SIM_PATH_LOSS_DB = 40;
 /// radio's turnaround, or idling.
 ///
 /// `receive()`, `idle()` and `transmit()` abandon a frame being received.
+///
+/// **Signal readings.** request_rssi() reads the energy of the air on the tuned frequency once the receiver listens
+/// and its RSSI has settled (Timing::rssi_settle_us after listening), and reports it with on_rssi(): at once when
+/// that time has passed, else from a clock event. A `receive()` moves the reading to the new frequency, as the ports
+/// do; transmit() and idle() drop it (the core asks for no reading across either).
 class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
  public:
   /// The timing a model gives a radio, all in µs.
@@ -41,6 +46,7 @@ class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
     uint32_t cca_settle_us;    ///< From transmit() to the start of the channel check's window, at the earliest.
     uint32_t cca_window_us;    ///< How long the check measures; it reads the peak over it. 0: one instant.
     uint32_t cca_to_start_us;  ///< From a clear reading to the first preamble bit on air, at the earliest.
+    uint32_t rssi_settle_us;   ///< From the receiver listening to a reading that is trusted (a `get_rssi`).
   };
 
   [[nodiscard]] const hal::RadioInfo &info() const override { return info_; }
@@ -48,7 +54,7 @@ class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
   int8_t set_tx_power(int8_t requested_dbm) override;
   void idle() override;
   void receive(uint32_t freq_hz) override;
-  bool read_rssi(int8_t &dbm) override;
+  void request_rssi() override;
   void transmit(const hal::TxRequest &request) override;
 
   /// Returns the radio to its state after power-up: idle, 0 dBm, nothing pending. The core that
@@ -89,6 +95,9 @@ class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
   void send_(const std::shared_ptr<const PendingTx> &tx, SimAir::Frame frame);
   /// Forgets a frame being received and every pending transmission event.
   void abandon_();
+  /// Schedules the reading an open request waits for, or takes it now when the receiver already listens and has
+  /// settled. Does nothing without a request or while the radio is not in RX.
+  void schedule_rssi_();
   /// Cancels the clock event @p id if one is pending, and clears it.
   void cancel_(SimClock::EventId &id);
   /// The level a receiver measures a frame this radio sends, in dBm.
@@ -118,6 +127,8 @@ class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
   SimClock::EventId cca_event_{0};    ///< The pending channel check, 0 when none.
   SimClock::EventId start_event_{0};  ///< The pending frame start, 0 when none.
   SimClock::EventId end_event_{0};    ///< The pending end of the frame on air, 0 when none.
+  SimClock::EventId rssi_event_{0};   ///< The pending reading of an open request, 0 when none.
+  bool rssi_wanted_{false};           ///< request_rssi() was called and the reading was not reported yet.
 };
 
 }  // namespace kite::sim

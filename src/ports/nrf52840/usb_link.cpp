@@ -7,11 +7,44 @@
 #include <Adafruit_TinyUSB.h>  // Serial is the core's TinyUSB CDC port; naming the header makes PlatformIO link the library
 #include <Arduino.h>
 
-#include "tusb.h"  // the CDC control line state: DTR and RTS
+#include "device/usbd_pvt.h"  // usbd_edpt_busy(): is a transfer on an endpoint still waiting for the host
+#include "tusb.h"             // the CDC control line state: DTR and RTS, and the configuration descriptor
 
 #include <algorithm>
 
 namespace kite::ports::nrf52840 {
+
+namespace {
+
+/// The USB root hub port TinyUSB's device stack runs on (the nRF52840 has one).
+constexpr uint8_t USB_RHPORT = 0;
+
+/// The address of the CDC data interface's bulk IN endpoint, found in the configuration descriptor the core
+/// published; 0 when the descriptor has none. TinyUSB keeps the address private to its CDC class driver, and the
+/// core allocates it when the descriptor is built, so the descriptor is the one place that names it.
+/// The core's `Serial` is the only CDC data interface of a Kite build.
+uint8_t cdc_data_in_endpoint() {
+  const uint8_t *const desc = tud_descriptor_configuration_cb(0);
+  if (desc == nullptr)
+    return 0;
+  const auto *const config = reinterpret_cast<const tusb_desc_configuration_t *>(desc);
+  const uint16_t total = tu_le16toh(config->wTotalLength);
+  bool in_data_interface = false;
+  for (uint16_t pos = 0; pos + 2 <= total && desc[pos] != 0; pos = static_cast<uint16_t>(pos + desc[pos])) {
+    const uint8_t type = desc[pos + 1];
+    if (type == TUSB_DESC_INTERFACE && desc[pos] >= sizeof(tusb_desc_interface_t)) {
+      in_data_interface =
+          reinterpret_cast<const tusb_desc_interface_t *>(desc + pos)->bInterfaceClass == TUSB_CLASS_CDC_DATA;
+    } else if (type == TUSB_DESC_ENDPOINT && in_data_interface && desc[pos] >= sizeof(tusb_desc_endpoint_t)) {
+      const auto *const endpoint = reinterpret_cast<const tusb_desc_endpoint_t *>(desc + pos);
+      if (tu_edpt_dir(endpoint->bEndpointAddress) == TUSB_DIR_IN && endpoint->bmAttributes.xfer == TUSB_XFER_BULK)
+        return endpoint->bEndpointAddress;
+    }
+  }
+  return 0;
+}
+
+}  // namespace
 
 void UsbLink::track_() {
   // A bus that is gone (unplugged, not configured) counts as both lines low.
@@ -55,7 +88,21 @@ bool UsbLink::tx_idle() const {
 #ifndef CFG_TUD_CDC_TX_BUFSIZE
 #error "tx_idle() needs the size of the TinyUSB CDC transmit FIFO (CFG_TUD_CDC_TX_BUFSIZE)"
 #endif
-  return !open_ || Serial.availableForWrite() >= static_cast<int>(CFG_TUD_CDC_TX_BUFSIZE);
+  if (!open_)
+    return true;
+  // The FIFO is read before the endpoint. Bytes leave the FIFO in tud_cdc_n_write_flush(), which reads them into
+  // the endpoint buffer and only then starts the transfer that marks the endpoint busy (its claim beforehand sets
+  // `claimed`, which usbd_edpt_busy() does not report). That step runs either in this task (write() calls
+  // Serial.flush()), finished before tx_idle() runs, or in TinyUSB's device task when a transfer completes (the
+  // completion clears busy and starts the next transfer, or the zero-length packet that ends one of a multiple of
+  // 64 bytes). The device task runs at a higher FreeRTOS priority than the loop task and does not block between
+  // those points, so the loop never sees the FIFO empty and the endpoint idle while bytes are between the two.
+  if (Serial.availableForWrite() < static_cast<int>(CFG_TUD_CDC_TX_BUFSIZE))
+    return false;
+  static const uint8_t in_endpoint = cdc_data_in_endpoint();  // fixed once the core has enumerated the interface
+  // No bulk IN endpoint in the descriptor (not expected in a Kite build): only the FIFO can be judged, so a reboot
+  // may then cut off a transfer the host has not polled yet.
+  return in_endpoint == 0 || !usbd_edpt_busy(USB_RHPORT, in_endpoint);
 }
 
 size_t UsbLink::read(uint8_t *buffer, size_t capacity) {

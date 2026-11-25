@@ -298,19 +298,34 @@ TEST_F(SimGfskRadioTest, IdleStopsListening) {
   send(CH2, 10000, 8);
   clock.advance_to(100000);
   EXPECT_TRUE(events.preambles.empty());
-  int8_t dbm = 0;
-  EXPECT_FALSE(radio.read_rssi(dbm));
+  radio.request_rssi();
+  clock.advance_to(200000);
+  EXPECT_TRUE(events.readings.empty());  // idle: nothing to read
 }
 
-TEST_F(SimGfskRadioTest, RssiReadsTheEnergyOnTheTunedFrequencyWhileListening) {
-  radio.receive(CH2);
-  int8_t dbm = 0;
-  ASSERT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, SimAir::NOISE_FLOOR_DBM);
+TEST_F(SimGfskRadioTest, ARssiRequestIsAnsweredAfterTheStartUpAndTheSettleWithTheEnergyOnTheFrequency) {
   send(CH2, 10000, 480, {}, {}, -55);
+  radio.receive(CH2);
+  radio.request_rssi();
+  clock.advance_to(m::RX_START_US + m::RSSI_SETTLE_US - 1);
+  EXPECT_TRUE(events.readings.empty());
+  clock.advance_to(m::RX_START_US + m::RSSI_SETTLE_US);
+  EXPECT_EQ(events.readings, std::vector<int8_t>{SimAir::NOISE_FLOOR_DBM});
   clock.advance_to(20000);
-  ASSERT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, -55);
+  radio.request_rssi();  // long since listening: answered inside the call, with the level of now
+  EXPECT_EQ(events.readings, (std::vector<int8_t>{SimAir::NOISE_FLOOR_DBM, -55}));
+}
+
+TEST_F(SimGfskRadioTest, ARssiRequestRightAfterARetuneWaitsAndReadsTheNewFrequency) {
+  send(CH3, 10000, 480, {}, {}, -55);
+  radio.receive(CH2);
+  clock.advance_to(20000);
+  radio.receive(CH3);
+  radio.request_rssi();
+  clock.advance_to(20000 + m::RX_START_US + m::RSSI_SETTLE_US - 1);
+  EXPECT_TRUE(events.readings.empty());
+  clock.advance_to(20000 + m::RX_START_US + m::RSSI_SETTLE_US);
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-55});
 }
 
 TEST_F(SimGfskRadioTest, ADeviceResetForgetsTheModemParams) {
@@ -361,8 +376,9 @@ TEST_F(SimGfskRadioTest, ATxEndsAnyReceptionAndWithoutThenRxTheRadioIdles) {
   radio.transmit(request(payload, 8, 21000));
   clock.advance_to(400000);
   EXPECT_TRUE(events.ends.empty());  // the frame being received was abandoned
-  int8_t dbm = 0;
-  EXPECT_FALSE(radio.read_rssi(dbm));
+  radio.request_rssi();
+  clock.advance_to(500000);
+  EXPECT_TRUE(events.readings.empty());  // idle: nothing to read
 }
 
 TEST_F(SimGfskRadioTest, ThenRxListensAgainAfterThePostTxSettle) {

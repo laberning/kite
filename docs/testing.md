@@ -31,7 +31,7 @@ simulated clock.
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
@@ -112,7 +112,7 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
@@ -161,6 +161,114 @@ over USB; a close drops both lines and releases the board (spec §2.1).
 Over USB the `boot_handshake` scenario is skipped (the port re-enumerates past its 2 s deadline); the
 UART run judges it.
 
+**Signal readings.** Check C20 (802.15.4) and F10 (`gfsk_raw`) hold a port to the fresh `get_rssi` of spec §3.1: a
+reading right after a retune, right after a send, on a channel listened on for a long time and during an `rx_scan`
+must see a carrier that is on the air from the moment the command arrives. A board has no way to make that carrier for
+a radio of the other band, so `--ref-cmd COMMAND` names a program that does: the runner calls
+`COMMAND FREQ_HZ start` (it returns once an unmodulated or preamble-only carrier is on the air on that frequency) and
+`COMMAND FREQ_HZ stop`, and names no board. The operator sets the carrier's level so that the DUT hears it 12 to 32 dB
+above the check's threshold. The reply bound the checks judge against is the one in the §4 table of the Bridle release
+the build is pinned to; while the table says "to be measured" the runner reports the slowest reply and does not judge it.
+
+```bash
+# C20 on the ItsyBitsy (an 802.15.4 radio) with an external carrier on 2450 MHz and no reference board
+bridle-conformance --port $ITSY --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks C20
+# F10 on the XIAO with the Wio-SX1262 (its gfsk_raw radio) with the same hook on 868.95 MHz
+bridle-conformance --port $XIAO --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks F10
+# C20 with the second board as the reference radio (it sends the 802.15.4 carrier itself)
+bridle-conformance --port $ITSY --ref-port $XIAO_PLAIN $COMMON --checks C20
+```
+
+`$CARRIER_CMD` is whatever starts and stops a carrier in the lab (a program that takes the frequency in Hz and
+`start` or `stop`); the repository holds none. F8 also needs to watch the air for what the DUT sends, so with
+`--ref-cmd` alone it is reported as skipped or failed and never passes.
+
+**Measuring the `get_rssi` reply.** The bound of spec §4 runs on the co-processor's own clock, from the arrival of the
+command's last byte to the first byte of the reply being queued, so no host timing can measure it. A build with
+`KITE_RSSI_PROBE=1` logs one warning line per reading it answers, `rssi t=<reply time> pass=<µs> prev=<µs>`, on the
+board's `t_us` clock ([`rssi_probe.h`](../src/core/rssi_probe.h)); `pass` runs from the main-loop pass that took the
+command to the reply being queued, `prev` from the pass before it. A command is complete only once its last byte is in,
+so that byte arrived after the previous pass had read the link: `prev` is an upper bound of the span the spec means,
+with the wait for the main loop in it, and exact for one command at a time. The build differs from a release build by
+the probe's few lines and the log lines themselves (they are `warn`, which a release build sends too); nothing else
+changes, and `make unit-test-probe` runs the whole suite with the probe compiled in. The script
+[`rssi_reply.py`](../scripts/rssi_reply.py) drives the cases and prints the table:
+
+| Case | What it asks | What makes it the worst case |
+|---|---|---|
+| `retune` | `rx_on` to the other frequency and `get_rssi` in one write | the reading is asked for in the same pass that starts the retune, so it waits for the receiver |
+| `send` | a `tx` with `then_rx`, then a `get_rssi` timed by a feedback loop to land about 200 µs behind the end of the transmission on the board's clock; after a `busy` answer another `get_rssi` follows at once, until the port answers a reading | the reading is asked as early as the radio accepts it; a command that lands inside the transmission is refused `busy`, counted, and moves the next round's first ask later. The table counts the `busy` answers and gives the time after the end of the transmission (median, 99th percentile, maximum, on the board's clock) at which the readings that followed a `busy` were answered: how long the port answers `busy` after a transmission, too long by at most the host's round trip between the last `busy` and the next ask |
+| `long` | a `get_rssi` after the radio listened on one frequency for 500 ms | the settled receiver, the fastest case |
+| `scan` | an `rx_scan` over two frequencies with the shortest dwell (200 µs), then a `get_rssi` | the dwell is shorter than the receiver's start-up and settle on both radios, so the scan extends it once for the reading |
+| `settled_carrier`, `retune_carrier`, `send_carrier`, `retune_delay` (802.15.4 only, with `--ref-port` or `--ref-cmd`) | the same carrier on the air before the command, read on a settled channel (the control), right after a retune, right after a send | correctness: every reading is first checked to have been taken with the carrier on the air for its whole span (the reference board's own window, moved to the host clock after the train ended; a `--ref-cmd` carrier from its `start` to its stop) and a reading that was not is counted apart as "carrier not on", never as blind; then a reading is blind when it is more than 6 dB below the settled median, and the table also counts the readings below the `tx_cca` threshold; at a bench distance where the carrier is weak only the first count says anything about the firmware. `retune_delay` asks twice after a retune, with the first reading in the retune's own write and the second after a host wait of 0 to 20 ms, and prints, for each wait, the level difference and the second reading's delay on the board's clock over the pairs the carrier covered |
+
+```bash
+make upload BOARD=itsybitsy_nrf52840 KITE_RSSI_PROBE=1            # the 802.15.4 radio
+make upload BOARD=xiao_nrf52840_sx1262 KITE_RSSI_PROBE=1          # both radios; the SX1262 is radio 1
+scripts/rssi_reply.py --port $ITSY --radio 802154 --rounds 500 --trace build/bench/rssi_itsy.trace
+scripts/rssi_reply.py --port $XIAO --radio 802154 --rounds 500 --trace build/bench/rssi_xiao_nrf.trace
+scripts/rssi_reply.py --port $XIAO --radio 868 --rounds 500 --trace build/bench/rssi_xiao_sx1262.trace
+```
+
+The last line of each run is the largest `prev` over every reading: the measured maximum. The bound the spec states is
+that figure plus a margin the specification's owner chooses. The `send` row also prints the maximum over the readings
+asked within 1 ms after the end of the transmission, which are the ones that wait for the radio. A PC cannot time a command to a few hundred µs over USB and its latency is unknown, so the `send` case does not
+use a fixed delay: each round's `busy` answer or reading (with its answer time against the transmission's `tx_done` on
+the board's own clock) corrects the next round's delay, so the loop settles on the end of the transmission whatever the
+latency. The table prints how many readings were asked within 1 ms behind the end and the worst `prev` among them; a
+run in which that number is 0 did not measure "right after a send".
+In the carrier cases the radio listens on the carrier's frequency and reports every carrier frame as an `rx` event, so
+the link is never quiet while the carrier lasts; the cases wait a fixed 10 ms after the carrier starts and match replies
+by `cmd_seq`, they never wait for silence.
+
+**Measuring the nRF52840 RSSI settle.** The 802.15.4 port samples the signal strength once the receiver has listened on
+the commanded frequency for `RSSI_LISTEN_US + RSSI_SETTLE_US` of
+[the model](../src/models/nrf52840_802154.h), counted from the retune or from the end of the frame sent with
+`then_rx`; a channel listened on for longer is sampled at once. The product specification (v1.5, 6.20.15.9) gives
+15 µs for the RSSI settling time after a signal level change and 0.25 µs for the sample period. A sample taken as soon
+as the radio entered Rx read 8 to 10 dB low, so the settle was measured instead of taken from the datasheet.
+
+A request that is not due when its command arrives is sampled on the next `poll()` pass, about 190 µs later, so a sweep
+on the shipped design reads the settled level at every value from 0 to 800 µs and resolves nothing below one pass. The
+measuring build therefore spins in `request_rssi()` until the request is taken (3 ms at most), which samples at the
+settle exactly; it lengthens a critical section and is for measurement only, and the compiler refuses it without
+`KITE_RSSI_PROBE=1`. `make release-files` refuses a build with either flag. The carrier is a second nRF52840 board (the reference) that sends a frame train on the new
+frequency before the command. Per value of `N`:
+
+```bash
+make upload BOARD=itsybitsy_nrf52840 KITE_RSSI_PROBE=1 KITE_NRF_RSSI_SPIN=1 KITE_NRF_RSSI_SETTLE_US=N
+scripts/rssi_reply.py --port $ITSY --radio 802154 --rounds 80 --ref-port $REF
+```
+
+The `retune_delay` case takes the pairs: per round reading A in the same write as the `rx_on` that retunes, reading B in
+its own write afterwards (the board's clock puts it 0.27 to 21 ms later), both against the same carrier. The paired
+difference A − B per round is the figure; a pair in which one reading fell in a gap of the carrier (|A − B| above 10 dB)
+is set apart. A settled A matches B, a reading taken too early is lower. After the per-wait rows the script prints this
+figure over every wait: the pairs within 10 dB, their mean and median A − B, how many read 2 to 10 dB low and how many
+were set apart.
+
+| `RSSI_SETTLE_US` | pairs | result |
+|---|---|---|
+| 0, 10, 20, 40, 80, 160, 320 | 16 each | 0 µs: median A − B −1 dB; 10 µs and up: median 0 dB, symmetric |
+| 0 | 80 | mean −0.86 dB (pairs within ±10 dB); 12 of 80 pairs 2 to 10 dB low |
+| 10 | 80 | mean −0.09 dB; 2 of 80 pairs 2 to 10 dB low |
+| 15 | 80 | mean +0.26 dB; 0 of 80 pairs 2 to 10 dB low |
+
+The settled level was −64 dBm (median) in each run. Together with the 60 µs of `RSSI_LISTEN_US`, 10 µs is the smallest
+swept settle whose readings match the settled level on average (2 of 80 pairs still read low); the constant is that value plus 50 %, as for the SX1262's settle below: 15 µs,
+which equals the datasheet's figure. The probe's own `pass`/`prev` maxima, which the same runs print, give the bound of
+the reading time. The reading deadline takes the release's `RSSI_REPLY_US` per profile as its bound, so `core::reading::BOUNDS_ARE_PLACEHOLDERS` is false.
+
+The probe's `pass` and `prev` are spans of the main loop and say nothing about how long interrupts were masked. The
+critical-section budget of [ADR 0005](adr/0005-commands-run-in-short-critical-sections.md) is measured by a development
+build at the release log level, which reports the longest section it saw every few seconds as a warning
+(`critical max N us in 0x… out 0x…`): `make upload BOARD=… KITE_DEV=1 KITE_LOG_LEVEL=2`, `log` enabled, and the cases of
+`rssi_reply.py` run; leave the board running for 6 s after the last case so the largest value is reported. Add
+`KITE_RSSI_PROBE=1` for both at once.
+
+The probe build carries only the measurement; a release build is flashed again for the
+checks of the release.
+
 **Lost frames.** Three effects make a frame the sender counted as sent go missing at the receiver, and
 they have different causes. Measured by sending trains of frames from one board to the other and
 counting every frame at both ends, 400 to 1500 trains per point.
@@ -205,6 +313,10 @@ top of the 1 ms of the spec, since the PC can only time the command, not its arr
 value is the shipped code's. Run `scripts/bench.py listen --log` while the
 reference radio sends the strobe to the DUT (`bench.py send --strobe` on the other board), and note the
 largest value in the report.
+
+Open: on the ItsyBitsy nRF52840 board the development build's critical-section report did not appear in four runs on
+the firmware of protocol 0.8, although the image contains the reporter; the cause is not found. The XIAO nRF52840
+board's figures on the same chip and code (59 µs and 68 µs) stand for the port.
 
 **The independent confirmation** (spec §11, the first port of a profile): C2, C4 and C5 are repeated
 with a receiver that is not Kite. `scripts/bench.py` is the PC side:
@@ -305,7 +417,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 

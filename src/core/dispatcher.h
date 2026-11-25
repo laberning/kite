@@ -31,9 +31,18 @@ struct DeviceInfo {
   bool dev_params{false};                         ///< A development build: DEV_PARAM_TEST_FCS_XOR is accepted.
 };
 
-/// How long a pending reboot waits for the queued replies to leave before it happens anyway, in ms.
-/// A host link that has stopped accepting bytes cannot hold a reset back longer.
+/// How long a pending reboot waits, in ms, for the queued replies to leave a link that takes bytes: for the
+/// transmitter to send them and, on USB, for the host to poll them. A time the link itself withholds bytes
+/// (hal::LinkHal::tx_withhold_max_ms()) comes on top, see reboot_drain_bound_ms().
 static constexpr uint32_t REBOOT_DRAIN_MAX_MS = 200;
+
+/// The longest a pending reboot waits for the queued replies to leave, in ms, on links that withhold bytes for up to
+/// @p link_withhold_ms: the time the link withholds them plus REBOOT_DRAIN_MAX_MS. The bound is never shorter than
+/// the withholding, so a reply queued while the link was still waiting is not dropped by the reboot; a link that
+/// never accepts a byte still cannot hold the reboot back longer.
+[[nodiscard]] constexpr uint32_t reboot_drain_bound_ms(uint32_t link_withhold_ms) {
+  return link_withhold_ms + REBOOT_DRAIN_MAX_MS;
+}
 
 /// @brief Turns validated host commands into calls on the core, and answers the rest.
 ///
@@ -61,7 +70,8 @@ static constexpr uint32_t REBOOT_DRAIN_MAX_MS = 200;
 /// **Replies.** A command yields exactly one reply: its own, `ack`, or `error`. The `ack` of `rx_on`,
 /// `rx_scan` and `idle` is queued before the command's effect, so it precedes any event the effect
 /// raises. `soft_reset` and `enter_bootloader` queue their `ack` and then wait in service_reboot()
-/// for it to leave before they reboot; the dispatcher takes no further command meanwhile.
+/// for it, and every reply queued before it, to leave before they reboot (reboot_drain_bound_ms() at most); the
+/// dispatcher takes no further command meanwhile.
 class Dispatcher : public CommandHandler {
  public:
   /// A dispatcher for @p info, answering into @p queue and driving @p radios.
@@ -74,6 +84,10 @@ class Dispatcher : public CommandHandler {
   /// reboot is pending: the reboot does all of it.
   void reset_protocol_state(bool takeover) override;
 
+  /// False while a `get_rssi` waits for its reading: the command behind it waits in the link's buffer until the
+  /// reply is queued, so no reply overtakes it (spec §2.2).
+  [[nodiscard]] bool ready_for_command() const override { return !radios_.reading_pending(); }
+
   /// Runs one command in a critical section of its own (ADR 0005); `set_params` judges its TLVs outside
   /// any section and applies them in one, so no section grows with the number of TLVs.
   void handle_command(const codec::Message &message) override;
@@ -81,8 +95,10 @@ class Dispatcher : public CommandHandler {
   /// True from the `ack` of a `soft_reset` or `enter_bootloader` until the reboot happens.
   [[nodiscard]] bool reboot_pending() const { return reboot_ != Reboot::NONE; }
   /// Performs a pending reboot once the replies have left (@p output_drained: the event queue and every
-  /// link's staged bytes are empty) or REBOOT_DRAIN_MAX_MS have passed. The main loop calls it every pass.
-  void service_reboot(bool output_drained);
+  /// link's staged bytes are empty and its transmitters have sent what they took) or reboot_drain_bound_ms() of
+  /// @p link_withhold_ms (HostLinks::tx_withhold_max_ms()) have passed since the request. The main loop calls it
+  /// every pass.
+  void service_reboot(bool output_drained, uint32_t link_withhold_ms);
 
   /// Encodes the `ready` body for @p cmd_seq (0 for the unsolicited boot `ready`) into @p out.
   /// @return the body length; 0 if it does not fit.

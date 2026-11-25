@@ -8,6 +8,7 @@
 #include "core/codec/messages.h"
 #include "core/critical_section.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace kite::core {
@@ -77,7 +78,7 @@ bool HostLinks::dispatch_(size_t index, CommandHandler &handler) {
     return refuse_(index);
   if (host_ != NO_LINK && host_ != index && !expired_)
     return refuse_(index);
-  if (!queue_.accepting_commands())
+  if (!queue_.accepting_commands() || !handler.ready_for_command())
     return false;
   if (free_claim) {
     // The takeover: the new link's counter restarts with the `ready` that answers its `hello`, which needs
@@ -137,6 +138,13 @@ bool HostLinks::drained() const {
       return false;
   }
   return true;
+}
+
+uint32_t HostLinks::tx_withhold_max_ms() const {
+  uint32_t longest = 0;
+  for (size_t i = 0; i < port_count_; i++)
+    longest = std::max(longest, ports_[i].link->tx_withhold_max_ms());
+  return longest;
 }
 
 void HostLinks::pump_tx() {

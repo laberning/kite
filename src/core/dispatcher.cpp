@@ -207,12 +207,12 @@ void Dispatcher::request_reboot_(Reboot kind) {
   reboot_requested_ms_ = platform_.uptime_ms();
 }
 
-void Dispatcher::service_reboot(bool output_drained) {
+void Dispatcher::service_reboot(bool output_drained, uint32_t link_withhold_ms) {
   if (reboot_ == Reboot::NONE)
     return;
   // The ack must reach the host first; a link that stops accepting bytes cannot hold the reboot back
-  // for longer than the bound.
-  if (!output_drained && platform_.uptime_ms() - reboot_requested_ms_ < REBOOT_DRAIN_MAX_MS)
+  // for longer than the bound, which allows for the time a healthy link itself withholds them.
+  if (!output_drained && platform_.uptime_ms() - reboot_requested_ms_ < reboot_drain_bound_ms(link_withhold_ms))
     return;
   const Reboot kind = reboot_;
   reboot_ = Reboot::NONE;
@@ -421,8 +421,8 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
       return true;
     }
     default:
-      // Device-scope ids, antenna and FEM control (no port offers the capabilities) and every
-      // unknown id.
+      // Device-scope ids, the retired ids (spec §4: `antenna` and `fem_mode` are answered like any unknown id,
+      // and conformance check C11 holds the firmware to it) and every unknown id.
       code = ErrorCode::UNSUPPORTED;
       return false;
   }
@@ -524,7 +524,8 @@ void Dispatcher::run_(uint8_t type, uint8_t seq, const codec::RadioOnly &body) {
         return;
       }
       const RadioState state = radios_.state(body.radio);
-      if (state == RadioState::TX) {
+      // A command that waits (spec §2.2) has not taken effect: the radio is not yet where the host asked for.
+      if (state == RadioState::TX || radios_.command_waiting(body.radio)) {
         error_(seq, ErrorCode::BUSY, 0);
         return;
       }
@@ -532,7 +533,7 @@ void Dispatcher::run_(uint8_t type, uint8_t seq, const codec::RadioOnly &body) {
         error_(seq, ErrorCode::NOT_RECEIVING, 0);
         return;
       }
-      queue_.reply(MsgType::RSSI, codec::Rssi{seq, body.radio, radios_.rssi(body.radio)});
+      radios_.request_rssi(body.radio, seq);  // answered once the radio has a reading, never from an earlier one
       break;
     }
     default:

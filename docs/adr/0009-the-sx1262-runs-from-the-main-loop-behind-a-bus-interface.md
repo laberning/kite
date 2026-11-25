@@ -1,6 +1,6 @@
 # ADR 0009: The SX1262 runs from the main loop behind a bus interface
 
-**Status:** Accepted · **Recorded:** 2026-10
+**Status:** Accepted · **Recorded:** 2026-10 · The cached signal reading of its consequences is superseded by [ADR 0010](0010-a-signal-reading-is-taken-on-request-and-its-reply-waits-for-it.md)
 
 ## Context
 

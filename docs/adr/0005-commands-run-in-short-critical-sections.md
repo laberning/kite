@@ -1,6 +1,6 @@
 # ADR 0005: Commands run in short critical sections; radio events are queued from ISRs in the order they happen
 
-**Status:** Accepted, amended for Bridle 0.5 (`set_params`) · **Recorded:** 2026-09
+**Status:** Accepted, amended for Bridle 0.5 (`set_params`), amended by [ADR 0011](0011-a-reboot-waits-for-the-last-byte-to-leave-the-link.md) (the reboot drain) · **Recorded:** 2026-09
 
 ## Context
 

@@ -77,6 +77,10 @@ class CoreEvents {
   /// @param energy_dbm the level measured on the frequency, in dBm.
   virtual void on_tx_busy(uint8_t radio, int8_t energy_dbm) = 0;
 
+  /// The answer to RadioHal::request_rssi(): a reading taken after the request, on the frequency the radio receives on.
+  /// @param dbm the level, in dBm.
+  virtual void on_rssi(uint8_t radio, int8_t dbm) = 0;
+
   /// The radio broke in a way the core cannot recover from (reported as `error(radio_fault)`).
   /// @param code a chip-specific code.
   virtual void on_radio_fault(uint8_t radio, uint16_t code) = 0;

@@ -8,6 +8,7 @@
 #include "core/core_commands.h"
 #include "core/event_queue.h"
 #include "core/logger.h"
+#include "core/reading_deadline.h"
 #include "core/scan.h"
 #include "core/stats.h"
 #include "core/strobe.h"
@@ -49,6 +50,21 @@ namespace kite::core {
 /// **Commands during a transmission.** The main frame's return to receive is fixed when it is
 /// handed to the RadioHal (`then_rx`), so `rx_on`, `idle` and `rx_scan` that arrive meanwhile are
 /// applied when the transmission ends.
+///
+/// **A command that waits** (spec §2.2): the retune behind a frame, the scan behind a frame and every command
+/// that arrives during a transmission. It is acked at once and takes effect later; command_waiting() says whether one
+/// is waiting, and the dispatcher answers `get_rssi` with `busy` meanwhile. A later `rx_on`, `rx_scan`, `idle` or `tx`
+/// replaces it, which the commands above do by overwriting the same few fields (a refused command never reaches the
+/// radio, so it leaves the waiting one alone).
+///
+/// **Signal readings** (spec §3.1 `get_rssi`). request_rssi() hands the reading to the RadioHal, which takes it once
+/// the receiver listens and answers through on_rssi(); the reply is queued then. Until it is, reading_pending() is
+/// true and the dispatcher takes no further command, so replies keep the order of their commands (spec §2.2). A reading
+/// that is still open after core::reading::deadline_us() ends as a `radio_fault` (spec §3.1) and leaves the radio idle,
+/// so a port that never answers cannot hold the host link.
+/// A scan hop that falls due meanwhile waits for the reading and goes on right after it (Scan: the dwell is
+/// extended once, by the time the reading needs, and the scan then goes on with the next frequency; spec §3.1), so a
+/// dwell shorter than the receiver's settle still yields a reading.
 ///
 /// **Strobes.** A `tx` with a strobe is handed to a Strobe, which sends the strobe frames and then
 /// the main frame; the radio is in Tx throughout and answers with one `tx_done` for the main frame.
@@ -116,8 +132,15 @@ class Radio : private Scan::Listener {
   /// Sends @p command's frame; the radio is not transmitting and is configured. Answered by
   /// `tx_done`, or by `error(channel_busy)`, both carrying @p cmd_seq.
   void tx(uint8_t cmd_seq, const codec::Tx &command);
-  /// The instantaneous level in dBm; the radio is receiving.
-  int8_t rssi();
+  /// `get_rssi`: asks the RadioHal for a fresh reading and answers command @p cmd_seq with it once it arrives. The
+  /// radio is receiving, no command waits and no other reading is open.
+  void request_rssi(uint8_t cmd_seq);
+  /// True while a reading asked for by request_rssi() has not arrived.
+  [[nodiscard]] bool reading_pending() const { return rssi_pending_; }
+  /// True while a command waits for a frame or a transmission to end (see the class comment).
+  [[nodiscard]] bool command_waiting() const {
+    return retune_pending_ || scan_start_pending_ || after_tx_ != AfterTx::AS_REQUESTED;
+  }
 
   // === Events from the RadioHal ===
 
@@ -127,6 +150,7 @@ class Radio : private Scan::Listener {
   void on_rx_abort(uint32_t t_us, uint8_t reason);                                 ///< See hal::CoreEvents.
   void on_tx_frame_done(uint32_t start_us, uint32_t end_us);                       ///< See hal::CoreEvents.
   void on_tx_busy(int8_t energy_dbm);                                              ///< See hal::CoreEvents.
+  void on_rssi(int8_t dbm);                                                        ///< See hal::CoreEvents.
   void on_radio_fault(uint16_t code);                                              ///< See hal::CoreEvents.
 
   /// Stops everything and forgets pending work (after a reboot or a profile change).
@@ -175,6 +199,10 @@ class Radio : private Scan::Listener {
   /// Leaves Tx for the mode the `tx` and the commands that arrived meanwhile ask for.
   /// @param sent the frame went on air (false after `channel_busy` or a fault).
   void end_transmission_(bool sent);
+  /// The reading's deadline passed: the radio cannot take it, which is a fault (core::reading::FAULT_READING_OVERDUE).
+  void on_reading_overdue_();
+  /// The reading timer's callback on the platform alarm: calls on_reading_overdue_() of the radio in @p self.
+  static void reading_timeout_thunk(void *self);
   /// The end timer's callback on the platform alarm: calls on_end_timeout_() of the radio in @p self.
   static void end_timeout_thunk(void *self);
   /// The sync timer's callback on the platform alarm: calls on_sync_timeout_() of the radio in @p self.
@@ -186,6 +214,7 @@ class Radio : private Scan::Listener {
 
   // === Scan::Listener ===
   [[nodiscard]] bool frame_arriving() const override { return receiving_; }
+  [[nodiscard]] bool reading_open() const override { return rssi_pending_; }
   void scan_hop(uint32_t freq_hz) override;
 
   uint8_t index_;          ///< The number the host knows this radio by.
@@ -207,9 +236,12 @@ class Radio : private Scan::Listener {
   TxContext tx_;                             ///< The transmission in flight.
   TimerQueue::Timer end_timer_;              ///< Fires when an arriving frame should have ended.
   TimerQueue::Timer sync_timer_;             ///< Fires when a preamble's sync word is overdue.
+  TimerQueue::Timer reading_timer_;          ///< Fires when an open reading is past core::reading::deadline_us().
   Strobe strobe_;                            ///< The strobe of the transmission in flight, if it has one.
   Scan scan_;                                ///< The scan, running or configured and waiting.
   bool scan_start_pending_{false};           ///< An `rx_scan` waits for the arriving frame to end.
+  bool rssi_pending_{false};                 ///< A reading was asked of the RadioHal and has not arrived.
+  uint8_t rssi_seq_{0};                      ///< The `get_rssi` the open reading answers.
 };
 
 }  // namespace kite::core

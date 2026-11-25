@@ -153,9 +153,9 @@ TEST_F(DispatcherTest, EnterBootloaderWithTheRightMagicAcksFirstAndThenReboots) 
   expect_ack(send_raw(static_cast<uint8_t>(MsgType::ENTER_BOOTLOADER), {0xAD, 0x10, 0x07, 0xB0}), "enter_bootloader");
   EXPECT_TRUE(dispatcher.reboot_pending());
   EXPECT_EQ(platform.bootloader_entries_, 0) << "the ack has not left yet";
-  dispatcher.service_reboot(false);
+  dispatcher.service_reboot(false, 0);
   EXPECT_EQ(platform.bootloader_entries_, 0) << "still waiting for the ack to leave";
-  dispatcher.service_reboot(true);
+  dispatcher.service_reboot(true, 0);
   EXPECT_EQ(platform.bootloader_entries_, 1);
   EXPECT_FALSE(dispatcher.reboot_pending());
 }
@@ -163,10 +163,22 @@ TEST_F(DispatcherTest, EnterBootloaderWithTheRightMagicAcksFirstAndThenReboots) 
 TEST_F(DispatcherTest, ARebootThatIsNeverDrainedHappensAfterTheBound) {
   expect_ack(send_raw(static_cast<uint8_t>(MsgType::SOFT_RESET), {}), "soft_reset");
   platform.uptime_ms_ += REBOOT_DRAIN_MAX_MS - 1;
-  dispatcher.service_reboot(false);
+  dispatcher.service_reboot(false, 0);
   EXPECT_EQ(platform.soft_resets_, 0);
   platform.uptime_ms_ += 2;
-  dispatcher.service_reboot(false);
+  dispatcher.service_reboot(false, 0);
+  EXPECT_EQ(platform.soft_resets_, 1);
+}
+
+TEST_F(DispatcherTest, TheRebootBoundIncludesTheTimeTheLinkWithholdsBytes) {
+  constexpr uint32_t WITHHOLD_MS = 300;
+  static_assert(reboot_drain_bound_ms(WITHHOLD_MS) >= WITHHOLD_MS + REBOOT_DRAIN_MAX_MS);
+  expect_ack(send_raw(static_cast<uint8_t>(MsgType::SOFT_RESET), {}), "soft_reset");
+  platform.uptime_ms_ += reboot_drain_bound_ms(WITHHOLD_MS) - 1;
+  dispatcher.service_reboot(false, WITHHOLD_MS);
+  EXPECT_EQ(platform.soft_resets_, 0) << "a link that withholds bytes for WITHHOLD_MS is still allowed its time";
+  platform.uptime_ms_ += 2;
+  dispatcher.service_reboot(false, WITHHOLD_MS);
   EXPECT_EQ(platform.soft_resets_, 1);
 }
 
@@ -501,17 +513,38 @@ TEST_F(DispatcherTest, RxScanRejectsBadCountsAndFrequenciesAndKeepsState) {
   EXPECT_EQ(core.calls.size(), 2U);
 }
 
-TEST_F(DispatcherTest, GetRssiWhileReceivingAnswers) {
+TEST_F(DispatcherTest, GetRssiWhileReceivingAsksTheRadioForAFreshReadingAndRepliesLater) {
   core.configure(0);
   for (RadioState state : {RadioState::RX, RadioState::SCAN, RadioState::RECEIVING}) {
     core.states[0] = state;
+    core.calls.clear();
     const auto replies = send(MsgType::GET_RSSI, codec::RadioOnly{0});
-    ASSERT_EQ(replies.size(), 1U);
-    codec::Rssi rssi;
-    ASSERT_TRUE(decode_body(replies[0], rssi));
-    EXPECT_EQ(rssi.rssi_dbm, -42);
-    EXPECT_EQ(rssi.radio, 0);
+    EXPECT_TRUE(replies.empty()) << "the reply comes with the reading, not from an earlier one";
+    ASSERT_EQ(core.calls.size(), 1U);
+    EXPECT_EQ(core.calls[0].substr(0, 14), "request_rssi 0") << "the command is handed over once, with its seq";
   }
+}
+
+TEST_F(DispatcherTest, GetRssiBehindACommandThatWaitsIsBusyAtOnceAndAsksForNoReading) {
+  core.configure(0);
+  for (RadioState state : {RadioState::RX, RadioState::SCAN, RadioState::RECEIVING}) {
+    core.states[0] = state;
+    core.waiting[0] = true;  // a retune or an rx_scan behind a frame (spec §2.2)
+    core.calls.clear();
+    expect_error(send(MsgType::GET_RSSI, codec::RadioOnly{0}), ErrorCode::BUSY, 0, "get_rssi behind a waiting command");
+    EXPECT_TRUE(core.calls.empty()) << "a refused command changes nothing";
+  }
+  core.waiting[0] = false;
+  core.states[0] = RadioState::RX;
+  EXPECT_TRUE(send(MsgType::GET_RSSI, codec::RadioOnly{0}).empty()) << "once the frame is over it is asked again";
+  EXPECT_EQ(core.calls.size(), 1U);
+}
+
+TEST_F(DispatcherTest, NoCommandIsTakenWhileAReadingIsPending) {
+  core.reading_open = true;
+  EXPECT_FALSE(dispatcher.ready_for_command());
+  core.reading_open = false;
+  EXPECT_TRUE(dispatcher.ready_for_command());
 }
 
 // === set_params ===
@@ -678,8 +711,7 @@ TEST_F(DispatcherTest, PhyProfileMustBeOfferedAndResetsSfd) {
 TEST_F(DispatcherTest, ProfileParamsOfOtherProfilesAreUnsupported) {
   for (uint8_t id : {uint8_t(ParamId::BITRATE_BPS), uint8_t(ParamId::FDEV_HZ), uint8_t(ParamId::RX_BW_HZ),
                      uint8_t(ParamId::PULSE_SHAPE), uint8_t(ParamId::SYNC_WORD), uint8_t(ParamId::RX_LEN),
-                     uint8_t(ParamId::PREAMBLE_DETECT_BITS), uint8_t(ParamId::SYNC_TIMEOUT_US),
-                     uint8_t(ParamId::ANTENNA), uint8_t(ParamId::FEM_MODE)}) {
+                     uint8_t(ParamId::PREAMBLE_DETECT_BITS), uint8_t(ParamId::SYNC_TIMEOUT_US)}) {
     const auto replies = send_raw(static_cast<uint8_t>(MsgType::SET_PARAMS), params_body(0, {{id, {0, 0, 0, 0}}}));
     const codec::Error error = refusal_of(replies);
     EXPECT_EQ(error.code, static_cast<uint8_t>(ErrorCode::UNSUPPORTED)) << int(id);
@@ -810,7 +842,7 @@ TEST_F(DispatcherTest, GetStatsAnswersAndResetsWhenAsked) {
 TEST_F(DispatcherTest, SoftResetAcksFirstAndThenReboots) {
   expect_ack(send(MsgType::SOFT_RESET, codec::EmptyBody{}), "soft_reset");
   EXPECT_EQ(platform.soft_resets_, 0) << "the ack has not left yet";
-  dispatcher.service_reboot(true);
+  dispatcher.service_reboot(true, 0);
   EXPECT_EQ(platform.soft_resets_, 1);
 }
 

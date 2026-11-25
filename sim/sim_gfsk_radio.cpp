@@ -16,7 +16,8 @@ namespace m = models::sx1262;
 
 SimGfskRadio::SimGfskRadio(SimClock &clock, SimAir &air, int air_id)
     : SimRadioBase(clock, air, air_id, m::radio_info(),
-                   {m::RX_START_US, m::POST_TX_SETTLE_US, m::RX_START_US + m::RSSI_SETTLE_US, 0, m::RAMP_UP_US}) {}
+                   {m::RX_START_US, m::POST_TX_SETTLE_US, m::RX_START_US + m::RSSI_SETTLE_US, 0, m::RAMP_UP_US,
+                    m::RSSI_SETTLE_US}) {}
 
 void SimGfskRadio::set_profile(bridle::PhyProfile /*profile*/) {
   idle();  // the core stops the radio before a change of profile too

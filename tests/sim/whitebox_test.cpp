@@ -9,6 +9,8 @@
 
 #include "core/profile_802154.h"
 #include "core/profile_gfsk.h"
+#include "models/nrf52840_802154.h"
+#include "models/sx1262_gfsk.h"
 #include "support/wire.h"
 
 #include "support/io868.h"
@@ -99,6 +101,74 @@ class WhiteBox : public ::testing::Test {
     }
   }
 };
+
+// === Signal readings (spec §3.1 get_rssi) ===
+
+TEST_F(WhiteBox, AGetRssiRightAfterARetuneIsAnsweredOnceTheReceiverListensWithTheLevelOfTheNewFrequency) {
+  carrier(CH25, 100000);
+  rx_on(CH20);
+  settle(1000);
+  rx_on(CH25);  // the retune, and the reading asked for in the same breath
+  send(MsgType::GET_RSSI, codec::RadioOnly{0});
+  take();
+  EXPECT_TRUE(of(MsgType::RSSI).empty()) << "nothing is answered from the level of the old frequency";
+  settle(kite::models::nrf52840::RAMP_UP_US + kite::models::nrf52840::RSSI_SETTLE_US - 1);
+  EXPECT_TRUE(of(MsgType::RSSI).empty()) << "the receiver listens but its RSSI has not settled";
+  settle(1);
+  const auto readings = of(MsgType::RSSI);
+  ASSERT_EQ(readings.size(), 1U);
+  codec::Rssi rssi;
+  ASSERT_TRUE(decode_body(readings[0], rssi));
+  EXPECT_EQ(rssi.rssi_dbm, -60) << "the carrier on the new frequency";
+}
+
+TEST_F(WhiteBox, AReplyNeverOvertakesAnOpenReading) {
+  rx_on(CH20);
+  settle(1000);
+  rx_on(CH25);
+  send(MsgType::GET_RSSI, codec::RadioOnly{0});
+  send(MsgType::GET_STATS, codec::GetStats{0});  // arrives while the reading is open
+  take();
+  EXPECT_TRUE(of(MsgType::STATS).empty()) << "the command waits in the link until the reading is answered";
+  settle(kite::models::nrf52840::RAMP_UP_US + kite::models::nrf52840::RSSI_SETTLE_US);
+  std::vector<uint8_t> order;
+  for (const Wire &w : received) {
+    if (w.msg_type == static_cast<uint8_t>(MsgType::RSSI) || w.msg_type == static_cast<uint8_t>(MsgType::STATS))
+      order.push_back(w.msg_type);
+  }
+  EXPECT_EQ(order, (std::vector<uint8_t>{static_cast<uint8_t>(MsgType::RSSI), static_cast<uint8_t>(MsgType::STATS)}));
+}
+
+TEST_F(WhiteBox, AGetRssiOnAChannelListenedOnForALongTimeReadsTheLevelOfNow) {
+  rx_on(CH20);
+  settle(500000);
+  carrier(CH20, 100000);  // appears long after the receiver started
+  send(MsgType::GET_RSSI, codec::RadioOnly{0});
+  take();
+  const auto readings = of(MsgType::RSSI);
+  ASSERT_EQ(readings.size(), 1U) << "a settled receiver answers at once";
+  codec::Rssi rssi;
+  ASSERT_TRUE(decode_body(readings[0], rssi));
+  EXPECT_EQ(rssi.rssi_dbm, -60);
+}
+
+TEST_F(WhiteBox, AGetRssiRightAfterASendWithThenRxWaitsForTheReceiver) {
+  carrier(CH20, 100000);
+  codec::Tx tx;
+  tx.radio = 0;
+  tx.freq_hz = CH20;
+  tx.flags = ::bridle::tx_flags::THEN_RX;
+  const std::vector<uint8_t> payload(14, 0xA0);
+  tx.payload = payload.data();
+  tx.payload_len = static_cast<uint8_t>(payload.size());
+  send(MsgType::TX, tx);
+  device.clock().advance(5000);
+  take();
+  ASSERT_EQ(of(MsgType::TX_DONE).size(), 1U);
+  send(MsgType::GET_RSSI, codec::RadioOnly{0});
+  settle(1000);
+  ASSERT_EQ(of(MsgType::RSSI).size(), 1U);
+}
 
 // === Timers due in the same µs ===
 
@@ -512,6 +582,58 @@ TEST_F(WhiteBox, EveryLogIsDeliveredOrCountedAsDroppedWhileTheHostDoesNotRead) {
   EXPECT_EQ(of(MsgType::ERROR).size(), sent.size());
   EXPECT_GT(channel_busy, 0U);
   EXPECT_EQ(logs + log_dropped, channel_busy);  // whether or not the queue had to drop any
+}
+
+TEST_F(WhiteBoxGfsk, AnRxScanBehindAFrameWaitsAndDoesNotCutTheFrameAndGetRssiIsBusyMeanwhile) {
+  configure_gfsk(250000, ::bridle::event_mask::RX_ABORT | ::bridle::event_mask::FRAME_START);
+  send(MsgType::RX_ON, codec::RxOn{GFSK, F868_CH2, 0});
+  settle(1000);
+  frame_at(F868_CH2, device.clock().now_us() + 1000, 1024);  // about 213 ms of preamble, then the frame
+  settle(20000);
+  ASSERT_EQ(device.core()->state(GFSK), kite::core::RadioState::RECEIVING);
+  scan_868(2700);  // acked at once, applied after the frame
+  EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::RECEIVING) << "the frame is not cut";
+  // A refused command changes nothing: the scan still waits.
+  codec::RxScan refused;
+  refused.radio = GFSK;
+  refused.dwell_us = 100;
+  refused.num_freqs = 1;
+  std::vector<uint8_t> one = le32(F868_CH1);
+  refused.freqs = one.data();
+  send(MsgType::RX_SCAN, refused);
+  EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::RECEIVING);
+  const uint8_t busy_seq = send(MsgType::GET_RSSI, codec::RadioOnly{GFSK});
+  take();
+  bool busy_seen = false;
+  for (const Wire &w : of(MsgType::ERROR)) {
+    codec::Error e;
+    ASSERT_TRUE(decode_body(w, e));
+    busy_seen = busy_seen || (e.cmd_seq == busy_seq && e.code == static_cast<uint8_t>(ErrorCode::BUSY));
+  }
+  EXPECT_TRUE(busy_seen) << "get_rssi behind a waiting rx_scan is busy at once";
+  EXPECT_TRUE(of(MsgType::RSSI).empty());
+  device.clock().advance(400000);
+  take();
+  ASSERT_EQ(of(MsgType::RX).size(), 1U) << "the frame arrived whole";
+  EXPECT_TRUE(of(MsgType::RX_ABORT).empty());
+  EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::SCAN) << "and the scan started after it";
+  send(MsgType::GET_RSSI, codec::RadioOnly{GFSK});
+  settle(1000);
+  EXPECT_EQ(of(MsgType::RSSI).size(), 1U) << "once the frame is over a reading follows";
+}
+
+TEST_F(WhiteBoxGfsk, AGetRssiRightAfterARetuneWaitsForTheReceiverStartUpAndSettle) {
+  configure_gfsk(250000, 0);
+  send(MsgType::RX_ON, codec::RxOn{GFSK, F868_CH2, 0});
+  settle(10000);
+  send(MsgType::RX_ON, codec::RxOn{GFSK, F868_CH3, 0});
+  send(MsgType::GET_RSSI, codec::RadioOnly{GFSK});
+  take();
+  EXPECT_TRUE(of(MsgType::RSSI).empty());
+  settle(kite::models::sx1262::RX_START_US + kite::models::sx1262::RSSI_SETTLE_US - 1);
+  EXPECT_TRUE(of(MsgType::RSSI).empty());
+  settle(1);
+  EXPECT_EQ(of(MsgType::RSSI).size(), 1U);
 }
 
 }  // namespace

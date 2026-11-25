@@ -30,6 +30,10 @@ make build BOARD=itsybitsy_nrf52840    # one firmware; BOARD is an environment o
 make build-all        # every board (itsybitsy_nrf52840, xiao_nrf52840, xiao_nrf52840_sx1262, feather_nrf52840)
 make build KITE_DEV=1 # a development firmware: all log levels (KITE_LOG_LEVEL 4) and the development-only params
 make build KITE_RSSI_SETTLE_US=N  # a build with another clear-channel settle on the SX1262 (for measuring it; see docs/testing.md)
+make build KITE_NRF_RSSI_SETTLE_US=N  # a build with another RSSI settle on the nRF52840 802.15.4 radio (for measuring it; see docs/testing.md)
+make build KITE_NRF_RSSI_SPIN=1 KITE_RSSI_PROBE=1  # a measuring build whose `get_rssi` samples at the settle exactly (a sweep of the settle; development only, docs/testing.md)
+make build KITE_RSSI_PROBE=1  # a build that logs how long each `get_rssi` reply took on its own clock (docs/testing.md, scripts/rssi_reply.py)
+make unit-test-probe  # the host tests with that measurement compiled in
 make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port)
 make uf2 BOARD=…      # build, then print the path of firmware.uf2 (UF2_DRIVE=/mnt/e also copies it)
 make release-files   # build-all, then build/release/: kite-<version>-<board>.uf2 per board, SHA256SUMS, release notes
@@ -173,6 +177,28 @@ The firmware runs no hardware watchdog: it would keep running into the bootloade
   rises: pyserial, for one, discards its input buffer as the last step of opening. Whenever a host
   opens the port before it has sent a command, the board stages its boot `ready` again, with event
   counter 0, so a host that opens the port late, or loses the first one, finds it ([ADR 0004](adr/0004-kite-answers-bridle-on-uart-and-usb-cdc.md)).
+  A host therefore sees no byte for 300 ms after it opens the port, and the replies to commands it
+  sends in that time (a `hello`, a `soft_reset`) arrive after the 300 ms, in order. A tool that
+  waits for a reply waits at least that long after opening.
+- **A reboot waits until the host has taken the replies.** `soft_reset` and `enter_bootloader` send
+  their `ack` first, as the Bridle spec requires. The board then reboots once every queued reply has
+  been written, the USB FIFO is empty and the bulk IN transfer that carried them has completed (the
+  host has polled it), so a reply is never lost in a transfer the reset interrupts. A link that
+  does not take the bytes (a host that does not read, a closed port) cannot hold the reboot back: the
+  board reboots after the longest time any of its links withholds bytes (300 ms on USB, none on the
+  UART) plus 200 ms (`reboot_drain_bound_ms()` in `src/core/dispatcher.h`), counted from the command,
+  so a board with a USB port waits up to 500 ms, also for a host on the UART ([ADR 0011](adr/0011-a-reboot-waits-for-the-last-byte-to-leave-the-link.md)).
+  On the UART the last reply has left when the last stop bit has: the UART link waits one character time
+  (10 bits at the build's baud rate, 87 µs at 115200 and 10 µs at 1 Mbaud) after the DMA's `ENDTX` event, which
+  the chip documents only as "last TX byte transmitted". The wait counts only in this decision and never delays
+  a transfer. This is by design and has not been measured on hardware.
+- **The `ack` of a reset is not a confirmation.** The board has sent it and the host's USB stack has
+  acknowledged it, but the host's operating system may discard bytes it has not delivered to the
+  program when the port drops (Linux drops unread tty input at hangup), and the loss is more likely
+  when the host stack delays its writes. After `soft_reset` or `enter_bootloader` a host keeps reading,
+  does not wait for the `ack` to arrive, and takes the boot `ready` with `reset_cause` `soft` on the
+  reopened port as the confirmation. It sends nothing between the reset and that `ready`: a command
+  sent then may be lost with the old port.
 - **After a re-attach the first open of the port is sometimes deaf**, in one direction or both (seen
   under usbipd-win; Nordic forum threads describe the same kind of host/device desynchronisation
   after a device reset, with "close the port, reset, reopen" as the cure). The tools
@@ -197,7 +223,7 @@ git tag v0.6.0 && git push origin v0.6.0
 of every file. Take a newer release with
 
 ```bash
-scripts/bridle-update.sh bridle-v0.7.0      # or: --dist DIR for the `dist/` of a local `make release`
+scripts/bridle-update.sh bridle-v0.8.0      # or: --dist DIR for the `dist/` of a local `make release`
 ```
 
 It checks every file against the release's `SHA256SUMS`, writes the headers and `BRIDLE_VERSION`, and pins the
@@ -205,7 +231,7 @@ release's Python wheel in `scripts/requirements-dev.txt`; commit the result on i
 
 - `make bridle-check` fails when a header differs from the hash `BRIDLE_VERSION` names, the wheel pin does not
   match it, or its `protocol=` differs from the header's `PROTO_MAJOR.PROTO_MINOR`. The headers are generated, so `make format` and clang-tidy leave them alone.
-- `scripts/bridle-update.sh --verify bridle-v0.7.0` downloads a release and compares it with what is pinned.
+- `scripts/bridle-update.sh --verify bridle-v0.8.0` downloads a release and compares it with what is pinned.
 - `make tools` installs the pinned wheel into `build/tools/venv/`: the conformance runner, the session tools and the
   bench scripts import it. `BRIDLE_WHEEL=<wheel>` installs a local build or a download of the same file instead (the hash must match); without it, a sibling `../bridle/dist/` wheel with the pinned hash is used.
   While the Bridle repository is private the pinned URL needs credentials: download the wheel with
@@ -223,7 +249,7 @@ between it and its peers. It is the code that ships in the firmware, and nothing
 that qualify the simulator are the ones that will qualify a board.
 
 The simulator has no interface of its own. A program drives it over the control channel of the spec
-([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
+([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
 of this repository is the spec's conformance runner. Run the simulator by hand only to look at its
 output:
 

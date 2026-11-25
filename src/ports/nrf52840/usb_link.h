@@ -36,9 +36,13 @@ class UsbLink final : public hal::LinkHal {
   /// True once each time a port that was open is closed (DTR and RTS both low); the core then releases the host link
   /// if this was it.
   bool take_closed() override;
-  /// True when the port's transmit FIFO is empty, so the bytes write() took are with the USB hardware (the
-  /// host may still have to poll them). The build needs the FIFO size (`CFG_TUD_CDC_TX_BUFSIZE`).
+  /// True when the host has taken every byte write() accepted: the port's transmit FIFO is empty and the CDC bulk
+  /// IN endpoint has no transfer in flight. A transfer is in flight from the moment the stack hands the bytes to
+  /// the USB hardware until the host has polled them (TinyUSB's `usbd_edpt_busy()`), and a reset in that time
+  /// discards them, so an empty FIFO alone is not "sent". The build needs the FIFO size (`CFG_TUD_CDC_TX_BUFSIZE`).
   [[nodiscard]] bool tx_idle() const override;
+  /// OPEN_SETTLE_MS: write() takes nothing until a host has had the port open that long.
+  [[nodiscard]] uint32_t tx_withhold_max_ms() const override { return OPEN_SETTLE_MS; }
 
  private:
   /// Follows DTR and RTS: the time DTR went high, whether the port counts as open, and the pending open and close

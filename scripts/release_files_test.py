@@ -1,11 +1,13 @@
 """Self-test for scripts/release_files.py: python3 scripts/release_files_test.py"""
 
 import hashlib
+import io
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import release_files as release  # noqa: E402
@@ -65,6 +67,35 @@ class Version(unittest.TestCase):
     def test_the_protocol_is_read_from_bridle_version(self):
         self.assertEqual(release.protocol("tag=bridle-v0.6.0\nprotocol=0.6\n"), "0.6")
         self.assertEqual(release.protocol(""), "unknown")
+
+
+class ReadingBounds(unittest.TestCase):
+    def test_placeholder_bounds_refuse_a_release(self):
+        self.assertIn("placeholders", release.check_reading_bounds("static constexpr bool BOUNDS_ARE_PLACEHOLDERS = true;"))
+
+    def test_the_specifications_bounds_pass(self):
+        self.assertIsNone(release.check_reading_bounds("static constexpr bool BOUNDS_ARE_PLACEHOLDERS = false;"))
+
+    def test_a_header_without_the_flag_is_refused_rather_than_passed(self):
+        self.assertIn("cannot tell", release.check_reading_bounds("// nothing here"))
+
+    def test_the_header_in_the_tree_is_accepted(self):
+        self.assertIsNone(release.check_reading_bounds(release.DEADLINE_HEADER.read_text()))
+
+    def test_main_refuses_placeholder_bounds_before_it_writes_anything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, out, header = Path(tmp) / "build", Path(tmp) / "release", Path(tmp) / "reading_deadline.h"
+            (build / "feather_nrf52840").mkdir(parents=True)
+            (build / "feather_nrf52840" / "firmware.uf2").write_bytes(b"fw")
+            header.write_text("static constexpr bool BOUNDS_ARE_PLACEHOLDERS = true;\n")
+            with mock.patch.object(release, "DEADLINE_HEADER", header), \
+                    mock.patch.object(release.pio_version, "describe", return_value="v0.6.0"), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                status = release.main(["--out", str(out), "--build-dir", str(build), "--expect-tag", "v0.6.0",
+                                       "feather_nrf52840"])
+            self.assertEqual(status, 1)
+            self.assertIn("placeholders", stderr.getvalue())
+            self.assertFalse(out.exists())
 
 
 class Boards(unittest.TestCase):

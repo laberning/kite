@@ -50,6 +50,8 @@ class SimRadioTest : public ::testing::Test {
     air.add_frame(SimAir::peer_frame(freq, start, PSDU14, fcs_bad, sfd, level));
   }
   uint32_t ramp() const { return radio.info().ramp_up_us; }
+  /// From a receiver starting to listen to a reading that is trusted (the model's RSSI settle on top of the ramp-up).
+  uint32_t settled() const { return ramp() + ::kite::models::nrf52840::RSSI_SETTLE_US; }
 };
 
 // === It is the model's radio ===
@@ -225,16 +227,84 @@ TEST_F(SimRadioTest, AnIdleRadioReceivesNothing) {
   EXPECT_TRUE(events.starts.empty());
 }
 
-TEST_F(SimRadioTest, RssiIsTheEnergyOnTheFrequencyWhileListening) {
-  int8_t dbm = 0;
-  EXPECT_FALSE(radio.read_rssi(dbm));  // idle
+TEST_F(SimRadioTest, ARssiRequestIsAnsweredWhenTheReceiverListensWithTheEnergyOnTheFrequency) {
   radio.receive(CH20);
-  EXPECT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, SimAir::NOISE_FLOOR_DBM);
+  radio.request_rssi();
+  EXPECT_TRUE(events.readings.empty()) << "the receiver is still ramping up";
+  clock.advance_to(settled() - 1);
+  EXPECT_TRUE(events.readings.empty());
+  clock.advance_to(settled());
+  EXPECT_EQ(events.readings, std::vector<int8_t>{SimAir::NOISE_FLOOR_DBM});
   send(CH20, 1000, false, IO_SFD, -48);
   clock.advance_to(1300);
-  EXPECT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, -48);
+  radio.request_rssi();  // long since listening: answered inside the call
+  EXPECT_EQ(events.readings, (std::vector<int8_t>{SimAir::NOISE_FLOOR_DBM, -48}));
+}
+
+TEST_F(SimRadioTest, ARssiRequestAfterARetuneReadsTheNewFrequencyNotTheOldOne) {
+  send(CH25, 1300 + settled() - 100, false, IO_SFD, -48);  // on the air when the retuned receiver is trusted
+  send(CH20, 1000, false, IO_SFD, -80);
+  radio.receive(CH20);
+  clock.advance_to(1300);
+  radio.receive(CH25);  // a retune: the reading must wait for the new frequency
+  radio.request_rssi();
+  EXPECT_TRUE(events.readings.empty());
+  clock.advance_to(1300 + settled());
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-48});
+}
+
+TEST_F(SimRadioTest, ARetuneWhileARequestIsOpenMovesTheReadingToTheNewFrequency) {
+  send(CH25, 1300 + ramp() / 2 + settled() - 100, false, IO_SFD, -48);
+  radio.receive(CH20);
+  clock.advance_to(1300);
+  radio.receive(CH20);
+  radio.request_rssi();
+  clock.advance_to(1300 + ramp() / 2);
+  radio.receive(CH25);  // a scan hop before the first retune settled
+  clock.advance_to(1300 + ramp() / 2 + settled());
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-48});
+}
+
+TEST_F(SimRadioTest, ARssiRequestAfterASendWithThenRxWaitsForTheReceiver) {
+  send(CH20, 704 + settled() - 100, false, IO_SFD, -48);  // on the air when the receiver is trusted again
+  hal::TxRequest request;
+  request.freq_hz = CH20;
+  request.psdu = PSDU14.data();
+  request.len = PSDU14.size();
+  request.start_us = 0;
+  request.then_rx = true;
+  radio.transmit(request);
+  clock.advance_to(704);  // the frame ends: the receiver comes up
+  radio.request_rssi();
+  EXPECT_TRUE(events.readings.empty());
+  clock.advance_to(704 + settled());
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-48});
+}
+
+TEST_F(SimRadioTest, IdleCancelsAnOpenRssiRequest) {
+  radio.receive(CH20);
+  radio.request_rssi();
+  radio.idle();
+  clock.advance_to(10000);
+  EXPECT_TRUE(events.readings.empty());
+  radio.receive(CH20);  // a later receiver does not answer the dropped request: the core asks anew
+  clock.advance_to(20000);
+  EXPECT_TRUE(events.readings.empty());
+}
+
+TEST_F(SimRadioTest, ATransmissionDropsAnOpenRssiRequest) {
+  radio.receive(CH20);
+  radio.request_rssi();
+  hal::TxRequest request;
+  request.freq_hz = CH20;
+  request.psdu = PSDU14.data();
+  request.len = PSDU14.size();
+  request.start_us = 0;
+  radio.transmit(request);
+  clock.advance_to(10000);
+  radio.receive(CH20);
+  clock.advance_to(20000);
+  EXPECT_TRUE(events.readings.empty()) << "the request ended with the receiver it was asked of";
 }
 
 TEST_F(SimRadioTest, ResetReturnsTheRadioToItsPowerUpState) {
@@ -245,8 +315,6 @@ TEST_F(SimRadioTest, ResetReturnsTheRadioToItsPowerUpState) {
   radio.reset();
   clock.advance_to(5000);
   EXPECT_TRUE(events.ends.empty());  // the frame in progress is gone with the core
-  int8_t dbm = 0;
-  EXPECT_FALSE(radio.read_rssi(dbm));  // idle
   // The standard SFD is back, and the core attaches again: a frame with 0xA7 is now the one it hears.
   Events after;
   radio.attach(&after, 0);
@@ -356,8 +424,6 @@ TEST_F(SimRadioTest, ThenRxListensAgainAfterTheRampUpAndWithoutItTheRadioIdles) 
   request.then_rx = true;
   radio.transmit(request);
   clock.advance_to(704);  // the frame ends
-  int8_t dbm = 0;
-  EXPECT_TRUE(radio.read_rssi(dbm));
   // The earliest frame that is heard: the receiver is up 40 µs after its own frame ended, and needs the sync lead
   // before the SFD of the frame ends (160 µs after the frame starts).
   send(CH20, 704 + ramp() + ::kite::models::nrf52840::RX_SYNC_LEAD_US - 160);
@@ -373,7 +439,9 @@ TEST_F(SimRadioTest, ThenRxListensAgainAfterTheRampUpAndWithoutItTheRadioIdles) 
   request.then_rx = false;
   radio2.transmit(request);
   clock2.advance_to(704);
-  EXPECT_FALSE(radio2.read_rssi(dbm));
+  radio2.request_rssi();
+  clock2.advance_to(5000);
+  EXPECT_TRUE(events2.readings.empty());  // idle: nothing to read
 }
 
 TEST_F(SimRadioTest, ARadioDoesNotHearItsOwnTransmissionButAnotherDoes) {

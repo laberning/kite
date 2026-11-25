@@ -1,6 +1,6 @@
 /// @file scan_test.cpp
-/// @brief `core/scan.h`: the dwell sequence and its wrap, a hop that waits for an arriving frame,
-/// the hold that starts at a frame's end and restarts with each frame, and ending a scan.
+/// @brief `core/scan.h`: the dwell sequence and its wrap, a hop that waits for an arriving frame or an open
+/// signal reading, the hold that starts at a frame's end and restarts with each frame, and ending a scan.
 /// @ingroup kite_tests
 
 #include "core/scan.h"
@@ -27,8 +27,10 @@ class ScanTest : public ::testing::Test, public Scan::Listener {
   Scan scan{timers, platform, *this};
   std::vector<uint32_t> hops;  ///< Every scan_hop() in order.
   bool arriving{false};        ///< What frame_arriving() answers.
+  bool reading{false};         ///< What reading_open() answers.
 
   [[nodiscard]] bool frame_arriving() const override { return arriving; }
+  [[nodiscard]] bool reading_open() const override { return reading; }
   void scan_hop(uint32_t freq_hz) override { hops.push_back(freq_hz); }
 
   /// Configures and begins the io scan (spec vector `rx_scan_io_idle`: three channels, 1 ms dwell)
@@ -124,6 +126,67 @@ TEST_F(ScanTest, AHopThatWaitedForAFrameGivesWayToItsHold) {
 }
 
 // === The hold ===
+
+// === A hop that waits for a signal reading (spec §3.1 rx_scan) ===
+
+TEST_F(ScanTest, AHopThatFallsDueDuringAReadingWaitsForItAndGoesOnToTheNextFrequency) {
+  begin();
+  reading = true;
+  platform.advance(2500);  // the reading outlasts two dwells
+  EXPECT_TRUE(hops.empty()) << "the dwell is extended, not cut";
+  reading = false;
+  scan.on_reading_done();
+  EXPECT_EQ(hops, std::vector<uint32_t>{F1}) << "the next frequency of the list: none is skipped";
+  EXPECT_EQ(scan.current_hz(), F1);
+}
+
+TEST_F(ScanTest, TheDwellAfterAnExtendedOneIsAFullDwell) {
+  begin();
+  reading = true;
+  platform.advance(1300);
+  reading = false;
+  scan.on_reading_done();  // the hop at 1300
+  platform.advance(999);
+  EXPECT_EQ(hops, std::vector<uint32_t>{F1});
+  platform.advance(1);
+  EXPECT_EQ(hops, (std::vector<uint32_t>{F1, F2}));
+}
+
+TEST_F(ScanTest, AReadingThatEndsBeforeTheDwellChangesNothing) {
+  begin();
+  reading = true;
+  platform.advance(500);
+  reading = false;
+  scan.on_reading_done();
+  EXPECT_TRUE(hops.empty());
+  platform.advance(500);
+  EXPECT_EQ(hops, std::vector<uint32_t>{F1});
+}
+
+TEST_F(ScanTest, AHopHeldByAReadingWaitsForAFrameThatBeganMeanwhile) {
+  begin(0);
+  reading = true;
+  platform.advance(1000);
+  arriving = true;  // a frame began on the scan's frequency before the reading arrived
+  reading = false;
+  scan.on_reading_done();
+  EXPECT_TRUE(hops.empty()) << "the frame is not cut off";
+  arriving = false;
+  frame_ends();
+  platform.advance(0);
+  EXPECT_EQ(hops, std::vector<uint32_t>{F1}) << "and the hop that waited goes on to the next frequency";
+}
+
+TEST_F(ScanTest, EndDuringAHeldHopLeavesNothingBehind) {
+  begin();
+  reading = true;
+  platform.advance(1000);
+  scan.end();
+  reading = false;
+  scan.on_reading_done();
+  platform.advance(5000);
+  EXPECT_TRUE(hops.empty());
+}
 
 TEST_F(ScanTest, TheHoldStartsAtTheFrameEndAndKeepsTheFrequency) {
   begin(2500);

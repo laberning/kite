@@ -9,12 +9,12 @@ the rules that keep its core portable.
 | Layer | Where | Contains | Builds on |
 |---|---|---|---|
 | Codec | `src/core/codec/` | COBS, CRC-16/KERMIT, framing, one decode/encode pair per message body | the host and the firmware |
-| Core | `src/core/` | Wrap-safe time (`time.h`), the 802.15.4 and `gfsk_raw` PHY facts (`profile_802154.h`, `profile_gfsk.h`), the critical-section guard (`critical_section.h`), the counters (`stats.h`), the lock-free byte ring between an interrupt and the main loop (`byte_ring.h`), the single ordered event queue with its reserved reply slots and drop rules (`event_queue.h`), the host links with link selection and the event counter (`host_link.h`), the interface for validated radio commands (`core_commands.h`), the dispatcher with the spec's check order, one reply per command (`ack`), the atomic `set_params`, the pending reboot and the `ready` builder (`dispatcher.h`), the logical timers on the platform's one alarm (`timer_queue.h`), the `log` events (`logger.h`), the strobe scheduler (`strobe.h`), the idle scan (`scan.h`), one radio's state machine with the retune guard, the preamble and sync timers, receive and transmit paths (`radio.h`; on 802.15.4 a port passes the PHR length with `on_frame_start` and the core drops a frame below the host's `rx_min_psdu` without an event, counts it in `rx_short` and still lets it hold a retune and the scan, as [spec §4](https://github.com/laberning/bridle/blob/bridle-v0.7.0/README.md#4-parameters-profiles-and-info-tlvs) describes), and the core that owns the radios and wires commands and events together (`kite_core.h`) | the host and the firmware |
+| Core | `src/core/` | Wrap-safe time (`time.h`), the 802.15.4 and `gfsk_raw` PHY facts (`profile_802154.h`, `profile_gfsk.h`), the critical-section guard (`critical_section.h`), the counters (`stats.h`), the lock-free byte ring between an interrupt and the main loop (`byte_ring.h`), the single ordered event queue with its reserved reply slots and drop rules (`event_queue.h`), the host links with link selection and the event counter (`host_link.h`), the interface for validated radio commands (`core_commands.h`), the dispatcher with the spec's check order, one reply per command (`ack`), the atomic `set_params`, the pending reboot and the `ready` builder (`dispatcher.h`), the character time of a UART frame (`uart_timing.h`), the logical timers on the platform's one alarm (`timer_queue.h`), the `log` events (`logger.h`), the strobe scheduler (`strobe.h`), the idle scan (`scan.h`), the `get_rssi` reply measurement that only a build with `KITE_RSSI_PROBE` runs (`rssi_probe.h`), one radio's state machine with the retune guard, the preamble and sync timers, receive and transmit paths (`radio.h`; on 802.15.4 a port passes the PHR length with `on_frame_start` and the core drops a frame below the host's `rx_min_psdu` without an event, counts it in `rx_short` and still lets it hold a retune and the scan, as [spec §4](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#4-parameters-profiles-and-info-tlvs) describes), and the core that owns the radios and wires commands and events together (`kite_core.h`) | the host and the firmware |
 | HAL | `src/hal/` | Interfaces only: `RadioHal` and `CoreEvents` (`radio_hal.h`, `core_events.h`), `PlatformHal` (`platform_hal.h`), `LinkHal` (`link_hal.h`), `SpiBus` (`spi_bus.h`: the wires of an SX126x radio) | the host and the firmware |
 | Models | `src/models/` | A chip's radio as data and pure functions: `nrf52840_802154.h` (advertised radio, TX power steps, frequency register, reset cause) and `sx1262_gfsk.h` (advertised radio, the modem and packet register encodings, the receiver bandwidth grid, the interrupt bits, the timing constants) | ports and the simulator |
 | Simulator | `sim/` | Lockstep simulated time (`sim_clock.h`), the platform on it (`sim_platform.h`), host links with a bounded outbound buffer and a hold switch (`sim_link.h`), the air with frames of both profiles (`sim_air.h`), what every simulated radio shares (`sim_radio_base.h`), the nRF52840 802.15.4 radio (`sim_radio.h`) and the SX1262 `gfsk_raw` radio (`sim_gfsk_radio.h`) on it, the whole dual-band device with its core and its restarts (`sim_device.h`), the spec's control channel that drives it (`control.h`) and the trace writer (`trace.h`); `sim/main.cpp` is the `kite-sim` program | the core's HAL, the models |
 | Ports | `src/ports/nrf52840/` | The nRF52840 implementation of the HAL: the platform with the 1 MHz `t_us` clock on TIMER3, the alarm, the critical section, the reset services (`platform.h`), who owns which peripheral, timer channel, PPI channel and interrupt level (`peripherals.h`), the UART link on UARTE1 with EasyDMA reception (`uarte_link.h`), the USB CDC-ACM link (`usb_link.h`), the radio with hardware-timed transmissions and the RSSI-based clear-channel check (`radio_802154.h`), the SPI bus of an SX126x radio with the hardware-timestamped DIO1 line (`spim_bus.h`) and the GPIO helpers and status LED (`gpio.h`) | the core's HAL, the models, the Adafruit core |
-| Ports | `src/ports/sx1262/` | The SX1262 as a `RadioHal` over a `SpiBus`: the chip's command sequences, intent stored by the core's calls and run from the main loop, DIO1 edges turned into core events with their hardware timestamps, the clear-channel check (`radio_sx1262.h`); it is tested on the host against a scripted bus | the core's HAL, the models |
+| Ports | `src/ports/sx1262/` | The SX1262 as a `RadioHal` over a `SpiBus`: the chip's command sequences, intent stored by the core's calls and run from the main loop, DIO1 edges turned into core events with their hardware timestamps, the clear-channel check and the signal reading taken on request once the receiver has settled (`radio_sx1262.h`); it is tested on the host against a scripted bus | the core's HAL, the models |
 | Boards | `src/boards/` | One header per board: its name, its UART pins and its LED, and for a board with an SX1262 the radio's pins, as nRF pin numbers | the firmware |
 | Composition root | `src/main.cpp` | The Arduino entry points; the only file that names concrete ports and boards | the firmware |
 
@@ -38,6 +38,48 @@ updated only by `scripts/bridle-update.sh`, so a code can only come from the spe
 6. `sim/` implements the `src/hal` interfaces for the host and never includes a port.
 
 The reasons for the split are in [ADR 0003](adr/0003-the-core-runs-on-hal-interfaces.md).
+
+## Commands that wait and signal readings
+
+Spec §2.2 lets a command wait behind a frame in progress or a transmission: it is acked at once and applied later. The
+core keeps what a waiting command needs in the radio's state machine (`Radio::command_waiting()`): a retune and an
+`rx_scan` behind a frame end with the frame, `rx_on`, `rx_scan` and `idle` behind a transmission end with it, and a
+later `rx_on`, `rx_scan`, `idle` or `tx` overwrites the waiting one. A refused command never reaches the radio, so it
+leaves the waiting one alone. The core tells a port to retune only once it knows the frame is over, so a port never
+cuts off a frame the core has been told about; a frame a chip has detected but its port has not yet reported (the
+rest of one main-loop pass on the SX1262, one critical section on the nRF52840) is not yet a frame to the core. While a
+command waits, the dispatcher answers `get_rssi` with `busy`.
+
+A `get_rssi` that is not refused is handed to the radio's port (`RadioHal::request_rssi()`), which takes the reading
+when its receiver listens on the frequency and settled, and reports it with `CoreEvents::on_rssi()`: the SX1262 port
+from its main-loop `poll()` once `RX_START_US` and `RSSI_SETTLE_US` have passed after `SetRx` (and the post-transmission
+settle after a send), the nRF52840 port once its receiver has listened for the disable, the ramp-up and `RSSI_SETTLE_US` of the model (counted from the retune or the end of the frame sent with `then_rx`; from inside the call when the channel has been listened on for longer, else from its `poll()`), without any wait in the critical section. No
+port keeps a reading: every request measures. The reply is queued when the reading arrives, so the core takes no
+further command from the link until then (`CommandHandler::ready_for_command()`), which keeps the replies in the
+order of their commands (spec §2.2). A port that cannot take a reading reports a radio fault, which answers the `get_rssi`
+with `error(radio_fault)`; so does a reading still open at its deadline (`reading_deadline.h`: the profile's bound, the
+port's reading time and a margin), and the radio is idle afterwards.
+
+A scan hop that falls due while a reading is open waits for it, so a short dwell is extended once, by the time the
+reading needs, and the scan then goes on with the next frequency of the list ([ADR 0010](adr/0010-a-signal-reading-is-taken-on-request-and-its-reply-waits-for-it.md)).
+
+### Known limitation: a frame the chip has seen and the core has not
+
+The core knows a frame is arriving only when the radio's port reports it. A `rx_on` that retunes without `force`, an
+`rx_scan` or a scan hop that is handled between the chip detecting a frame and the port reporting it is carried out
+at once and cuts the frame off, although [spec §2.2](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#22-framing)
+asks it to wait. The window is short and differs per port:
+
+| Port | Window | Why |
+|---|---|---|
+| SX1262 | from the chip's DIO1 edge (preamble or sync word) to the port's next `poll()`, at most the rest of one main-loop pass: tens of µs when the loop is idle, a few hundred µs while the port runs a transmit or receive sequence | the port reads the interrupt word from the main loop |
+| nRF52840 | from the SFD to the radio interrupt, at most one critical section (budget 100 µs, [ADR 0005](adr/0005-commands-run-in-short-critical-sections.md)) | a command runs with interrupts masked, and the frame's start event waits for them |
+
+Neither the simulator nor a conformance scenario can reach it: the simulator reports every event at the instant it
+happens, and the scenarios place commands away from a frame's start. A hardware run reaches it only by a command that
+lands in the window by chance. The retune guard decides on the core's own knowledge of the frame. Closing the window
+needs a "frame pending" question to the port; on the SX1262 a stale edge would make a waiting command wait for a frame
+that never reports, so it is not done.
 
 ## Toolchain
 

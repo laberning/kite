@@ -40,6 +40,7 @@ hal::RadioInfo radio_info() {
   info.caps = bridle::radio_caps::STROBE | bridle::radio_caps::SCHEDULED_TX | bridle::radio_caps::RX_SCAN |
               bridle::radio_caps::CCA;
   info.ramp_up_us = RAMP_UP_US;
+  info.rssi_ready_us = RSSI_READING_MAX_US;
   info.strobe_jitter_us = STROBE_JITTER_US;
   return info;
 }

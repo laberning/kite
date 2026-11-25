@@ -32,6 +32,9 @@ struct RadioInfo {
   uint32_t caps{0};                               ///< `bridle::radio_caps` bits.
   uint16_t max_preamble_bytes{0};  ///< Longest `tx` preamble the radio sends, in bytes; 0 on a profile with a
                                    ///< fixed preamble (spec §5).
+  uint32_t rssi_ready_us{0};       ///< The longest the port needs, from a receiver starting to listening, to take a
+                                   ///< `get_rssi` reading, in µs, from the port's own model figures: the most a reading
+                                   ///< extends a scan's dwell (spec §3.1); core::reading::deadline_us() adds it.
   uint16_t ramp_up_us{0};          ///< From starting a TX or RX to it being on air or listening, in µs.
   uint16_t strobe_jitter_us{0};    ///< Worst-case error of a timed frame start, in µs; 0 without cap `strobe`.
 
@@ -142,8 +145,15 @@ class RadioHal {
   /// window and keeps the default.
   [[nodiscard]] virtual bool rx_end_pending() { return false; }
 
-  /// Instantaneous signal strength. @return false when the radio is not receiving.
-  virtual bool read_rssi(int8_t &dbm) = 0;
+  /// Asks for a fresh reading of the signal level on the frequency the radio receives on (spec §3.1 `get_rssi`).
+  /// The reading is taken after this call, with the receiver listening on that frequency: never a value measured
+  /// earlier, and never a level that stands for "no reading". When the receiver is still starting (after receive(),
+  /// or after a transmission with `then_rx`) the port waits for it first. It answers with CoreEvents::on_rssi(),
+  /// from inside this call when it can answer at once, or with CoreEvents::on_radio_fault() when it cannot take a
+  /// reading. The radio receives (the dispatcher checked) and the core asks again only after the answer, so at most
+  /// one request is open. A receive() that replaces the frequency meanwhile (a scan hop, a retune after a frame)
+  /// moves the reading to the new frequency.
+  virtual void request_rssi() = 0;
 
   /// Sends one frame at @p request.start_us. The port copies @p request.psdu before returning: the
   /// core's buffer does not outlive the call. Ends with CoreEvents::on_tx_frame_done, or

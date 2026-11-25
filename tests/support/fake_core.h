@@ -27,6 +27,7 @@ class FakeCore : public core::RadioCommands {
     infos.push_back(info);
     configs.emplace_back();
     states.push_back(core::RadioState::UNCONFIGURED);
+    waiting.push_back(false);
   }
 
   /// Makes radio @p r configured (802.15.4, SFD 0x56) and idle.
@@ -42,6 +43,8 @@ class FakeCore : public core::RadioCommands {
   [[nodiscard]] const hal::RadioInfo &info(uint8_t r) const override { return infos[r]; }
   [[nodiscard]] const core::RadioConfig &config(uint8_t r) const override { return configs[r]; }
   [[nodiscard]] core::RadioState state(uint8_t r) const override { return states[r]; }
+  [[nodiscard]] bool command_waiting(uint8_t r) const override { return waiting[r]; }
+  [[nodiscard]] bool reading_pending() const override { return reading_open; }
   [[nodiscard]] uint8_t event_mask() const override { return mask; }
 
   void set_profile(uint8_t r, bridle::PhyProfile p) override {
@@ -113,9 +116,11 @@ class FakeCore : public core::RadioCommands {
   void rx_scan(uint8_t r, const codec::RxScan &s) override {
     calls.push_back("rx_scan " + std::to_string(r) + " n " + std::to_string(s.num_freqs));
   }
-  int8_t rssi(uint8_t r) override {
-    calls.push_back("rssi " + std::to_string(r));
-    return rssi_dbm;
+  /// Records the request. The reading is not answered here: the dispatcher's tests look at what it handed over,
+  /// and the radio's own tests at the reply (@ref reading_open stays set until a test clears it).
+  void request_rssi(uint8_t r, uint8_t seq) override {
+    calls.push_back("request_rssi " + std::to_string(r) + " seq " + std::to_string(seq));
+    reading_open = true;
   }
 
   std::function<void()> on_rx_on;          ///< Called from rx_on(), to look at what the dispatcher did before it.
@@ -125,7 +130,8 @@ class FakeCore : public core::RadioCommands {
   uint8_t mask{0};                         ///< The event mask.
   bool refuse_gfsk{false};  ///< check_gfsk() refuses while a test sets this, as a chip that cannot do a value.
   uint32_t gfsk_bandwidth_rounding_hz{0};  ///< What check_gfsk() adds to a requested bandwidth, as a chip's step would.
-  int8_t rssi_dbm{-42};                    ///< What rssi() reports.
+  std::vector<bool> waiting;               ///< Per radio: a command waits (command_waiting()); a test sets it.
+  bool reading_open{false};                ///< A request_rssi() is open (reading_pending()); a test clears it.
   std::vector<std::string> calls;          ///< Every command handed over, as text.
   std::vector<uint8_t> last_tx_payload;    ///< Payload of the last tx().
 };

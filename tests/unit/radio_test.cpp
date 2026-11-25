@@ -53,6 +53,10 @@ struct Rig {
   Radio radio{0, chip, Radio::Env{queue, stats, timers, logger, platform, mask}};
   std::vector<uint8_t> payload{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
 
+  Rig() {
+    chip.reading_sink = [this](int8_t dbm) { radio.on_rssi(dbm); };
+  }
+
   void configure() {
     radio.set_profile(::bridle::PhyProfile::IEEE802154_OQPSK_250K);
     radio.set_sfd(0x56);
@@ -592,10 +596,341 @@ TEST_F(RadioTest, Rx_IdleMidFrameDropsItSilently) {
   EXPECT_EQ(stats.rx_abort, 0U);
 }
 
-TEST_F(RadioTest, Rx_RssiIsTheChipsLevel) {
+// === Signal readings (spec §3.1 get_rssi) ===
+
+TEST_F(RadioTest, Rssi_IsAskedOfTheChipAndAnsweredWithItsReading) {
   start_rx();
   chip.rssi_dbm_ = -42;
-  EXPECT_EQ(radio.rssi(), -42);
+  radio.request_rssi(9);
+  EXPECT_EQ(chip.rssi_requests_, 1);
+  EXPECT_FALSE(radio.reading_pending());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RSSI)});
+  const auto rssi = fields<codec::Rssi>(events[0]);
+  EXPECT_EQ(rssi.cmd_seq, 9);
+  EXPECT_EQ(rssi.radio, 0);
+  EXPECT_EQ(rssi.rssi_dbm, -42);
+}
+
+TEST_F(RadioTest, Rssi_IsNotAnsweredUntilTheChipHasItsReading) {
+  start_rx();
+  chip.hold_rssi_ = true;  // the receiver is still starting
+  radio.request_rssi(9);
+  EXPECT_TRUE(radio.reading_pending());
+  EXPECT_TRUE(drain().empty()) << "no reply from an earlier level, and none before the chip answers";
+  platform.advance(500);
+  EXPECT_TRUE(radio.reading_pending());
+  EXPECT_TRUE(drain().empty());
+  chip.rssi_dbm_ = -71;
+  chip.answer_rssi();
+  EXPECT_FALSE(radio.reading_pending());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RSSI)});
+  EXPECT_EQ(fields<codec::Rssi>(events[0]).rssi_dbm, -71);
+}
+
+// === The deadline of an open reading ===
+
+TEST(ReadingDeadline, IsTheProfilesBoundPlusTheDwellExtensionPlusTheMargin) {
+  using namespace kite::core::reading;
+  EXPECT_EQ(deadline_us(::bridle::PhyProfile::IEEE802154_OQPSK_250K, 70), BOUND_802154_US + 70 + MARGIN_US);
+  EXPECT_EQ(deadline_us(::bridle::PhyProfile::GFSK_RAW, 213), BOUND_GFSK_US + 213 + MARGIN_US);
+  EXPECT_EQ(bound_us(::bridle::PhyProfile::GFSK_RAW), BOUND_GFSK_US);
+  EXPECT_GT(MARGIN_US, 0U);
+}
+
+TEST(ReadingDeadline, TheBoundsAreTheReleasesReplyFiguresPerProfile) {
+  using namespace kite::core::reading;
+  EXPECT_FALSE(BOUNDS_ARE_PLACEHOLDERS);
+  EXPECT_EQ(BOUND_802154_US, ::bridle::profile_ieee802154_oqpsk_250k::RSSI_REPLY_US);
+  EXPECT_EQ(BOUND_GFSK_US, ::bridle::profile_gfsk_raw::RSSI_REPLY_US);
+  EXPECT_EQ(bound_us(::bridle::PhyProfile::IEEE802154_OQPSK_250K), BOUND_802154_US);
+}
+
+TEST_F(RadioTest, Rssi_AReadingStillOpenAtItsDeadlineIsARadioFaultAndTheRadioIsIdle) {
+  start_rx();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(9);
+  const uint32_t deadline =
+      reading::deadline_us(::bridle::PhyProfile::IEEE802154_OQPSK_250K, chip.info().rssi_ready_us);
+  platform.advance(deadline - 1);
+  EXPECT_TRUE(radio.reading_pending());
+  EXPECT_TRUE(drain().empty());
+  platform.advance(1);
+  EXPECT_FALSE(radio.reading_pending());
+  const auto events = drain();
+  ASSERT_GE(events.size(), 1U);
+  ASSERT_EQ(events[0].msg_type, T(MsgType::ERROR));
+  const auto error = fields<codec::Error>(events[0]);
+  EXPECT_EQ(error.cmd_seq, 9) << "the fault answers the get_rssi";
+  EXPECT_EQ(error.code, static_cast<uint8_t>(ErrorCode::RADIO_FAULT));
+  EXPECT_EQ(error.detail, reading::FAULT_READING_OVERDUE);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  chip.answer_rssi();  // the port answers late: nothing more is sent
+  EXPECT_EQ(types(drain()).size(), 0U);
+}
+
+TEST_F(RadioTest, AFaultLeavesTheRadioIdleWhateverItWasDoing) {
+  for (const auto &doing : std::vector<std::function<void()>>{[&] { start_rx(); },
+                                                              [&] {
+                                                                start_rx();
+                                                                frame_start();
+                                                              },
+                                                              [&] { start_scan(); },
+                                                              [&] {
+                                                                configure();
+                                                                radio.tx(1, make_tx(::bridle::tx_flags::THEN_RX));
+                                                              }}) {
+    doing();
+    radio.on_radio_fault(2);
+    EXPECT_EQ(radio.state(), RadioState::IDLE);
+    drain();
+    platform.advance(100000);
+    EXPECT_TRUE(drain().empty()) << "nothing, no scan hop or timeout, brings it back";
+  }
+}
+
+TEST_F(RadioTest, Rssi_AnAnswerInTimeCancelsTheDeadline) {
+  start_rx();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(9);
+  platform.advance(100);
+  chip.answer_rssi();
+  drain();
+  platform.advance(100000);
+  EXPECT_TRUE(drain().empty()) << "no fault after an answered reading";
+  EXPECT_EQ(radio.state(), RadioState::RX);
+}
+
+TEST_F(RadioTest, Rssi_TheDeadlineHoldsAcrossTheClockWrap) {
+  start_rx();
+  platform.now_ = 0xFFFFFF00U;
+  chip.hold_rssi_ = true;
+  radio.request_rssi(9);
+  const uint32_t deadline =
+      reading::deadline_us(::bridle::PhyProfile::IEEE802154_OQPSK_250K, chip.info().rssi_ready_us);
+  platform.advance_to(0xFFFFFF00U + deadline - 1);
+  EXPECT_TRUE(radio.reading_pending());
+  platform.advance_to(0xFFFFFF00U + deadline);
+  EXPECT_FALSE(radio.reading_pending());
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+}
+
+TEST_F(RadioTest, Rssi_AResetCancelsTheDeadline) {
+  start_rx();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(9);
+  radio.reset();
+  platform.advance(100000);
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, Rssi_WorksWhileScanning) {
+  start_scan();
+  chip.rssi_dbm_ = -50;
+  radio.request_rssi(3);
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::RSSI)});
+  EXPECT_EQ(fields<codec::Rssi>(events[0]).rssi_dbm, -50);
+}
+
+TEST_F(RadioTest, Rssi_ACommandThatCannotBeAnsweredIsAnsweredByTheFaultThatEndsIt) {
+  start_rx();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(9);
+  radio.on_radio_fault(3);
+  EXPECT_FALSE(radio.reading_pending());
+  const auto events = drain();
+  ASSERT_EQ(types(events), std::vector<uint8_t>{T(MsgType::ERROR)}) << "one reply, not a second one for the fault";
+  const auto error = fields<codec::Error>(events[0]);
+  EXPECT_EQ(error.cmd_seq, 9);
+  EXPECT_EQ(error.code, static_cast<uint8_t>(ErrorCode::RADIO_FAULT));
+  EXPECT_EQ(error.detail, 3);
+  chip.answer_rssi();  // a late answer of the chip after the fault changes nothing
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, Rssi_ALateReadingAfterAResetIsIgnored) {
+  start_rx();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(9);
+  radio.reset();
+  EXPECT_FALSE(radio.reading_pending());
+  chip.answer_rssi();
+  EXPECT_TRUE(drain().empty());
+}
+
+TEST_F(RadioTest, Rssi_ADwellThatEndsWhileAReadingIsOpenIsExtendedUntilTheReadingArrives) {
+  start_scan();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(4);
+  platform.advance(1000);  // the dwell is over
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "retuning would restart the receiver and the reading with it";
+  platform.advance(100);
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "and it stays extended until the reading arrives";
+  chip.answer_rssi();
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1}) << "the scan goes on with the next frequency";
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+}
+
+TEST_F(RadioTest, Rssi_TheExtensionIsOnceForTheReadingAndTheNextOneIsNotExtended) {
+  start_scan();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(4);
+  platform.advance(1000);
+  chip.answer_rssi();
+  chip.receive_freqs_.clear();
+  platform.advance(1000);  // the dwell after the extension runs as any other
+  EXPECT_EQ(chip.receive_freqs_.size(), 1U);
+}
+
+TEST_F(RadioTest, Rssi_AHopThatWaitedForAReadingIsDroppedWhenAFrameBeganMeanwhileOrTheScanEnded) {
+  start_scan();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(4);
+  platform.advance(1000);
+  frame_start();  // a frame arrives on the frequency the scan is on
+  chip.answer_rssi();
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "the frame is not cut off";
+  radio.on_frame_end(rx_frame());
+  chip.receive_freqs_.clear();
+  radio.idle();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+}
+
+TEST_F(RadioTest, Rssi_AReadingThatOutlastsSeveralDwellsSkipsNoFrequency) {
+  start_scan();
+  chip.hold_rssi_ = true;
+  radio.request_rssi(4);
+  platform.advance(2500);  // two dwells fall due while the reading is open
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+  chip.answer_rssi();
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1}) << "the next frequency, not the one after it";
+}
+
+TEST_F(RadioTest, Rssi_AHopHeldByAReadingAndThenByAFrameGoesOnToTheNextFrequency) {
+  start_scan(0);
+  chip.hold_rssi_ = true;
+  radio.request_rssi(4);
+  platform.advance(1000);
+  frame_start();
+  chip.answer_rssi();
+  radio.on_frame_end(rx_frame());
+  platform.advance(0);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F1}) << "the frequency the held hop was due to visit";
+}
+
+TEST_F(RadioTest, Scan_AListOfOneFrequencyNeverRestartsTheReceiver) {
+  configure();
+  codec::RxScan scan = make_scan();
+  scan.num_freqs = 1;
+  radio.rx_scan(scan);
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "a hop to the frequency the radio is on would lose frames";
+  EXPECT_EQ(radio.state(), RadioState::SCAN);
+}
+
+// === A command that waits (spec §2.2) ===
+
+TEST_F(RadioTest, Waiting_ARetuneBehindAFrameWaitsUntilTheFrameEnds) {
+  start_rx();
+  EXPECT_FALSE(radio.command_waiting());
+  frame_start();
+  radio.rx_on(CH26, false);
+  EXPECT_TRUE(radio.command_waiting());
+  radio.on_frame_end(rx_frame());
+  EXPECT_FALSE(radio.command_waiting());
+}
+
+TEST_F(RadioTest, Waiting_AnRxScanBehindAFrameWaitsAndDoesNotCutTheFrame) {
+  start_rx();
+  frame_start();
+  const int idles = chip.idle_calls_;
+  radio.rx_scan(make_scan());
+  EXPECT_TRUE(radio.command_waiting());
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "the chip is not retuned while the frame is arriving";
+  EXPECT_EQ(chip.idle_calls_, idles);
+  radio.on_frame_end(rx_frame());
+  EXPECT_FALSE(radio.command_waiting());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0});
+}
+
+TEST_F(RadioTest, Waiting_ACommandDuringATransmissionWaitsUntilItEnds) {
+  configure();
+  for (const auto &command : std::vector<std::function<void()>>{
+           [&] { radio.rx_on(CH26, false); }, [&] { radio.rx_scan(make_scan()); }, [&] { radio.idle(); }}) {
+    radio.tx(1, make_tx());
+    EXPECT_FALSE(radio.command_waiting());
+    command();
+    EXPECT_TRUE(radio.command_waiting());
+    radio.on_tx_frame_done(100, 800);
+    EXPECT_FALSE(radio.command_waiting());
+  }
+}
+
+TEST_F(RadioTest, Waiting_AnRxOnToTheFramesFrequencyReplacesAWaitingRetuneWithNone) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.rx_on(CH20, false);
+  EXPECT_FALSE(radio.command_waiting());
+  radio.on_frame_end(rx_frame());
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+}
+
+TEST_F(RadioTest, Waiting_AnRxScanReplacesAWaitingRetune) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.rx_scan(make_scan());
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{SCAN_F0}) << "the scan took effect, the retune never did";
+}
+
+TEST_F(RadioTest, Waiting_AnIdleReplacesAWaitingRetune) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.idle();
+  EXPECT_FALSE(radio.command_waiting());
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
+}
+
+TEST_F(RadioTest, Waiting_ATxReplacesAWaitingRetuneAlsoWhenItIsAnsweredChannelBusy) {
+  start_rx();
+  frame_start();
+  radio.rx_on(CH26, false);
+  radio.tx(1, make_tx(::bridle::tx_flags::CCA));  // the tx has begun, so it replaces the retune
+  radio.on_tx_busy(-40);
+  EXPECT_FALSE(radio.command_waiting());
+  chip.receive_freqs_.clear();
+  platform.advance(10000);
+  EXPECT_TRUE(chip.receive_freqs_.empty()) << "the dropped retune never takes effect";
+}
+
+TEST_F(RadioTest, Waiting_ALaterCommandReplacesAWaitingScan) {
+  start_rx(CH26);
+  frame_start();
+  radio.rx_scan(make_scan());
+  radio.rx_on(CH11, false);  // the scan is gone, the retune waits instead
+  EXPECT_TRUE(radio.command_waiting());
+  radio.on_frame_end(rx_frame());
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH11});
+  platform.advance(10000);
+  EXPECT_EQ(chip.receive_freqs_, std::vector<uint32_t>{CH11}) << "no scan hops";
+}
+
+TEST_F(RadioTest, Waiting_ALaterCommandReplacesOneThatWaitsForATransmission) {
+  configure();
+  radio.tx(1, make_tx());
+  radio.rx_scan(make_scan());
+  radio.idle();  // replaces the scan
+  radio.on_tx_frame_done(100, 800);
+  EXPECT_EQ(radio.state(), RadioState::IDLE);
+  EXPECT_TRUE(chip.receive_freqs_.empty());
 }
 
 // === event_mask gating (spec §4) ===
@@ -1237,12 +1572,6 @@ TEST_F(RadioTest, Scan_ASetProfileEndsTheScan) {
   platform.advance(10000);
   EXPECT_TRUE(chip.receive_freqs_.empty());
   EXPECT_FALSE(platform.armed_);
-}
-
-TEST_F(RadioTest, Scan_RssiWorksWhileScanning) {
-  start_scan();
-  chip.rssi_dbm_ = -50;
-  EXPECT_EQ(radio.rssi(), -50);
 }
 
 // === Short frames (spec §4 rx_min_psdu) ===

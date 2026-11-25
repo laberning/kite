@@ -41,6 +41,31 @@ class FirmwareFlags(unittest.TestCase):
         self.assertIn('PLATFORMIO_BUILD_FLAGS="-DKITE_UART_BAUD=921600"', result.stdout)
         self.assertNotIn("KITE_DEV", result.stdout)
 
+    def test_the_nrf52840_rssi_settle_is_a_build_override_for_a_sweep(self):
+        result = make_n("KITE_NRF_RSSI_SETTLE_US=400")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("-DKITE_NRF_RSSI_SETTLE_US=400", result.stdout)
+        self.assertNotIn("-DKITE_RSSI_SETTLE_US", result.stdout, "the SX1262's settle is a different constant")
+        self.assertNotIn("KITE_NRF_RSSI_SETTLE_US", make_n().stdout)
+
+    def test_the_nrf52840_rssi_spin_is_a_measuring_build_flag_and_off_by_default(self):
+        result = make_n("KITE_NRF_RSSI_SPIN=1", "KITE_RSSI_PROBE=1")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("-DKITE_NRF_RSSI_SPIN=1", result.stdout)
+        self.assertIn("-DKITE_RSSI_PROBE=1", result.stdout)
+        self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n().stdout)
+        self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n("KITE_RSSI_PROBE=1").stdout)
+
+    def test_a_measuring_build_is_never_released(self):
+        for variables in (["KITE_RSSI_PROBE=1"], ["KITE_RSSI_PROBE=1", "KITE_NRF_RSSI_SPIN=1"]):
+            result = subprocess.run(["make", "-n", "release-files", *variables], cwd=ROOT, capture_output=True,
+                                    text=True, check=False)
+            self.assertNotEqual(result.returncode, 0, variables)
+            self.assertIn("never released", result.stderr)
+            self.assertNotIn("pio.sh", result.stdout, "refused before anything is built")
+        result = subprocess.run(["make", "-n", "release-files"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class Boards(unittest.TestCase):
     def test_build_all_builds_the_sx1262_environment_too(self):

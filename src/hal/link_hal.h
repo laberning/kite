@@ -39,6 +39,13 @@ class LinkHal {
   /// for it so the reply of the command that caused it is on the wire, not only in a DMA buffer or a
   /// USB FIFO. The default is true, for a link whose write() hands the bytes over finally.
   [[nodiscard]] virtual bool tx_idle() const { return true; }
+
+  /// The longest, in ms, that a working link may refuse every byte of write() after the core has staged them, for a
+  /// link that holds bytes back on purpose (a USB port waits out the host's open, UsbLink::OPEN_SETTLE_MS). A
+  /// reboot waits this long, plus its own drain time, before it gives up on the replies (see
+  /// core::reboot_drain_bound_ms()), so it never cuts off a reply the link would still have sent. The default is
+  /// 0: a link that accepts bytes as soon as it has room.
+  [[nodiscard]] virtual uint32_t tx_withhold_max_ms() const { return 0; }
 };
 
 }  // namespace kite::hal

@@ -51,6 +51,11 @@ namespace kite::ports::nrf52840 {
 ///
 /// **Clock.** begin() starts the HFXO and waits for it; poll() restarts it if TinyUSB stopped it.
 ///
+/// **Signal readings.** request_rssi() stores the request; the sample is taken when the receiver has listened on its
+/// frequency for model::RSSI_LISTEN_US + model::RSSI_SETTLE_US (model::rssi_step()), from inside the call when that has
+/// passed already, else from poll(). No wait runs with interrupts off. A receiver that does not come up by
+/// model::RSSI_READY_WAIT_US is a fault.
+///
 /// **Failure.** A transmission that has not ended a guard time after its planned end (a missed TXEN)
 /// is reported by poll() as `radio_fault` (FAULT_TX_DID_NOT_START) and the radio goes idle.
 ///
@@ -63,6 +68,9 @@ class Radio802154 final : public hal::RadioHal {
   /// The `radio_fault` code for a clear-channel check whose energy detect ended while the radio was not
   /// receiving: no measurement was made, and an unmeasured channel is not a clear one.
   static constexpr uint16_t FAULT_CCA_NOT_MEASURED = 2;
+  /// The `radio_fault` code for a `get_rssi` the radio could not take a reading for: the receiver was not
+  /// listening within model::RSSI_READY_WAIT_US of being asked to, or the sample did not complete.
+  static constexpr uint16_t FAULT_RSSI_NOT_MEASURED = 3;
 
   /// Bytes in the receive buffer: the PHR and the longest PSDU.
   static constexpr size_t BUFFER_SIZE = 1 + core::ieee802154::MAX_PSDU;
@@ -79,7 +87,8 @@ class Radio802154 final : public hal::RadioHal {
   /// Keeps the 32 MHz crystal oscillator (HFXO) running: call it from the main loop. The radio's
   /// carrier and symbol timing need it, and TinyUSB stops it whenever USB is unplugged or suspended
   /// (it only needs it while attached), which would leave the radio on the internal oscillator.
-  /// Does not wait: it starts the oscillator when it is found off.
+  /// Does not wait: it starts the oscillator when it is found off. Also takes a `get_rssi` reading that has become due
+  /// (see the class comment) and checks a transmission that should have ended.
   void poll();
 
   /// How many times poll() found the crystal oscillator stopped and started it again (TinyUSB stops it
@@ -96,7 +105,9 @@ class Radio802154 final : public hal::RadioHal {
   int8_t set_tx_power(int8_t requested_dbm) override;
   void idle() override;
   void receive(uint32_t freq_hz) override;
-  bool read_rssi(int8_t &dbm) override;
+  /// Stores the request and takes the sample inside the call when the receiver has listened and settled already, else
+  /// leaves it to poll() (see the class comment): the settle is too long to wait out inside a command handler.
+  void request_rssi() override;
   void transmit(const hal::TxRequest &request) override;
 
   /// The RADIO interrupt handler's body.
@@ -151,6 +162,16 @@ class Radio802154 final : public hal::RadioHal {
   uint32_t tx_deadline_us_{0};   ///< When the frame must have ended, or the radio has failed, on the `t_us` clock.
   bool tx_then_rx_{false};       ///< The frame in flight returns to receiving on its frequency.
   int8_t cca_threshold_dbm_{0};  ///< The check's threshold: a level at or above it is busy.
+  volatile bool rssi_requested_{false};  ///< A `get_rssi` waits for its sample (request_rssi(), taken by poll() when
+                                         ///< due); idle(), also from the core's timer interrupt, clears it.
+  /// When the receiver was last asked to listen on freq_hz_ (a retune, or the end of a frame sent with `then_rx`), on
+  /// the `t_us` clock; model::rssi_step() counts from it. Written by the interrupt at the end of a frame. A frame
+  /// received with the END -> START shortcut does not move it: the receiver never stopped listening.
+  volatile uint32_t listen_asked_us_{0};
+
+  /// Takes the pending reading when model::rssi_step() says so, or reports the fault; the caller holds the critical
+  /// section. Answers through CoreEvents.
+  void take_rssi_if_due_();
 };
 
 }  // namespace kite::ports::nrf52840

@@ -69,8 +69,6 @@ constexpr uint32_t START_PAUSE_US = 1000;
 constexpr unsigned BYTE_BITS = 8;
 /// An RSSI byte of the chip is minus twice the level in dBm.
 constexpr int RSSI_HALF_DB = 2;
-/// The RSSI reported before the first reading of a reception, in dBm.
-constexpr int8_t RSSI_UNKNOWN_DBM = -127;
 /// The IRQ word's bits the port listens to.
 constexpr uint16_t IRQ_MASK = m::IRQ_TX_DONE | m::IRQ_RX_DONE | m::IRQ_PREAMBLE_DETECTED | m::IRQ_SYNC_WORD_VALID;
 /// The bits of the word `ClearIrqStatus` clears: all of them.
@@ -116,9 +114,11 @@ void RadioSx1262::fault_(uint16_t code) {
   if (faulted_)
     return;
   faulted_ = true;
+  fault_code_ = code;
   mode_ = Mode::STANDBY;
   tx_pending_ = false;
   intent_ = Intent::NONE;
+  rssi_requested_ = false;  // the fault answers the reading
   bus_.set_rx_enable(false);
   to_core_([&](hal::CoreEvents &events) { events.on_radio_fault(index_, code); });
 }
@@ -237,12 +237,7 @@ void RadioSx1262::transmit(const hal::TxRequest &request) {
   tx_pending_ = true;
 }
 
-bool RadioSx1262::read_rssi(int8_t &dbm) {
-  if (mode_ != Mode::RX)
-    return false;
-  dbm = rssi_valid_ ? rssi_dbm_ : RSSI_UNKNOWN_DBM;
-  return true;
-}
+void RadioSx1262::request_rssi() { rssi_requested_ = true; }
 
 // === Chip sequences ===
 
@@ -306,7 +301,7 @@ bool RadioSx1262::enter_rx_(uint32_t freq_hz) {
     return false;
   mode_ = Mode::RX;
   in_frame_ = false;
-  rssi_valid_ = false;
+  rssi_due_us_ = platform_.now_us() + m::RX_START_US + m::RSSI_SETTLE_US;  // the chip listens, and its RSSI is settled
   return true;
 }
 
@@ -338,7 +333,6 @@ void RadioSx1262::finish_cca_() {
   tx_pending_ = false;
   if (tx_.request.then_rx) {
     mode_ = Mode::RX;  // the chip already listens on the frequency: the spec leaves it there
-    rssi_valid_ = false;
   } else if (!standby_()) {
     return;
   }
@@ -482,6 +476,8 @@ void RadioSx1262::finish_tx_(uint32_t end_us) {
     settle_until_us_ = platform_.now_us() + m::POST_TX_SETTLE_US;
     if (!enter_rx_(freq_hz))
       return;
+    if (core::is_before(rssi_due_us_, settle_until_us_))
+      rssi_due_us_ = settle_until_us_;  // the PA's ramp-down is over before a reading counts
   }
   // The chip has no TX-start edge: the start is when SetTx completed plus the model's start latency, so the
   // reported end - start is a measurement of the chip's airtime (`bench868.py txtime`), not the model's own number.
@@ -492,8 +488,19 @@ void RadioSx1262::finish_tx_(uint32_t end_us) {
 // === The main loop ===
 
 void RadioSx1262::poll() {
-  if (faulted_)
+  if (faulted_) {
+    // The core may set the radio receiving again after the fault (the port ignores it): a reading asked of it then is
+    // answered with the fault, since the core takes no command while a reading is open.
+    bool want_rssi = false;
+    {
+      core::CriticalSection section(platform_);
+      want_rssi = rssi_requested_;
+      rssi_requested_ = false;
+    }
+    if (want_rssi)
+      to_core_([&](hal::CoreEvents &events) { events.on_radio_fault(index_, fault_code_); });
     return;
+  }
   uint32_t t_us = 0;
   while (!faulted_ && bus_.take_dio1_edge(t_us))
     handle_edge_(t_us);
@@ -513,16 +520,23 @@ void RadioSx1262::poll() {
   if (settling_ && !core::is_at_or_after(now, settle_until_us_))
     return;
   settling_ = false;
+  // Once the receiver is trusted the mark follows the clock: on a reception that lasts longer than half the `t_us`
+  // wrap (about 36 min) the wrap-safe comparison below would otherwise take the mark for one in the future, and a
+  // request would wait for the next wrap.
+  if (mode_ == Mode::RX && core::is_at_or_after(now, rssi_due_us_))
+    rssi_due_us_ = now;
   // The intent is taken inside a critical section: a timer interrupt may be replacing it.
   Intent intent = Intent::NONE;
   uint32_t intent_freq_hz = 0;
   bool start_tx = false;
+  bool want_rssi = false;
   {
     core::CriticalSection section(platform_);
     intent = intent_;
     intent_freq_hz = intent_freq_hz_;
     intent_ = Intent::NONE;
     start_tx = tx_pending_;
+    want_rssi = rssi_requested_;
   }
   if (start_tx) {
     if (tx_.request.cca)
@@ -534,15 +548,19 @@ void RadioSx1262::poll() {
   if (intent == Intent::RX) {
     enter_rx_(intent_freq_hz);  // stands the chip down first, also when it already receives: a new receive() re-arms
   } else if (intent == Intent::IDLE) {
+    rssi_requested_ = false;  // an idle radio has no reading to give; the core never asks it for one
     standby_();
-  } else if (mode_ == Mode::RX && !in_frame_ && core::is_at_or_after(now, rssi_read_us_ + RSSI_REFRESH_US)) {
-    int8_t dbm = 0;
-    if (read_rssi_now_(dbm)) {
-      rssi_dbm_ = dbm;
-      rssi_valid_ = true;
-      rssi_read_us_ = now;
-    }
+  } else if (want_rssi && mode_ == Mode::RX && core::is_at_or_after(now, rssi_due_us_)) {
+    answer_rssi_();
   }
+}
+
+void RadioSx1262::answer_rssi_() {
+  int8_t dbm = 0;
+  if (!read_rssi_now_(dbm))
+    return;  // the failed transfer reported a fault, which answers the request
+  rssi_requested_ = false;
+  to_core_([&](hal::CoreEvents &events) { events.on_rssi(index_, dbm); });
 }
 
 }  // namespace kite::ports::sx1262

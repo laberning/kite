@@ -6,6 +6,7 @@
 /// @ingroup kite_ports
 
 #include "core/byte_ring.h"
+#include "core/uart_timing.h"
 #include "hal/link_hal.h"
 #include "hal/platform_hal.h"
 #include "ports/nrf52840/gpio.h"
@@ -45,6 +46,14 @@ namespace kite::ports::nrf52840 {
 /// **Transmission.** write() copies into a TX_CAPACITY-byte buffer and starts one DMA transfer; it
 /// returns 0 while the previous transfer runs (about 1 ms for 100 bytes).
 ///
+/// **Idle means the stop bit has left.** The reboot drain (HostLinks::drained()) asks tx_idle() so that a reset
+/// does not cut off the last reply. `ENDTX` is documented as "last TX byte transmitted", which does not promise
+/// that the last byte's stop bit has left the pin, and the local nRF52840 headers give no stronger event:
+/// `TXSTOPPED` is only "transmitter stopped". tx_idle() therefore waits TX_CHAR_US, one character time at the
+/// build's baud rate (core::uart_char_time_us()), from the pass in which it first sees `ENDTX`. The wait applies
+/// to the idle decision only: write() starts the next transfer at `ENDTX`, so a transfer is never delayed. This
+/// is a design choice, not a hardware measurement.
+///
 /// **Lines.** The receive pin is an input with the pull-up on and the transmit pin idles high, so a
 /// board with nothing wired to them sees no bytes.
 class UarteLink final : public hal::LinkHal {
@@ -64,6 +73,10 @@ class UarteLink final : public hal::LinkHal {
   /// How long the line must be quiet, in µs, before read() flushes a partial buffer: 30 byte times (300 µs
   /// at 1 Mbaud). It scales with the rate so a slow adapter's pause inside a frame does not flush it.
   static constexpr uint32_t FLUSH_IDLE_US = 30U * 10U * 1000000U / BAUD;
+
+  /// How long tx_idle() waits after `ENDTX` for the last byte's stop bit to leave, in µs: one 8N1 character at BAUD
+  /// (10 µs at 1 Mbaud, 87 µs at 115200). The `CONFIG` register written by begin() sets that frame format.
+  static constexpr uint32_t TX_CHAR_US = core::uart_char_time_us(BAUD, core::UART_8N1);
 
   /// How long a flush may take before read() starts the receiver again by force, in µs. A flush
   /// ends within a byte time; this only guards against a receiver that stopped for another reason.
@@ -112,7 +125,11 @@ class UarteLink final : public hal::LinkHal {
   uint32_t stop_us_{0};               ///< When the flush in progress began, on the `t_us` clock (main loop only).
   core::ByteRing<RX_RING> ring_;      ///< Received bytes from the handler to read().
   uint8_t tx_buffer_[TX_CAPACITY]{};  ///< The bytes of the transfer in flight.
-  bool tx_busy_{false};               ///< A transfer was started and its end not yet seen (main loop only).
+  /// A transfer was started and tx_idle() has not yet seen its last stop bit leave; write() checks `ENDTX` instead, so
+  /// a new transfer never waits for tx_idle() (main loop only).
+  mutable bool tx_busy_{false};
+  mutable bool endtx_seen_{false};     ///< tx_idle() has seen `ENDTX` of the transfer in flight (main loop only).
+  mutable uint32_t endtx_seen_us_{0};  ///< When tx_idle() first saw that `ENDTX`, on the `t_us` clock (main loop only).
 };
 
 }  // namespace kite::ports::nrf52840

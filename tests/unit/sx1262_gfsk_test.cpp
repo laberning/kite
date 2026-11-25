@@ -242,8 +242,10 @@ TEST(Sx1262Info, TheCapabilitiesAreExactlyThoseOfTheChip) {
   using namespace bridle::radio_caps;
   const uint32_t expected = RX_SCAN | CCA;
   EXPECT_EQ(radio_info().caps, expected);
-  for (uint32_t missing : {STROBE, SCHEDULED_TX, ANTENNA_DIVERSITY, FEM_CONTROL})
+  for (uint32_t missing : {STROBE, SCHEDULED_TX})
     EXPECT_EQ(radio_info().caps & missing, 0U) << missing;
+  EXPECT_EQ(radio_info().caps & ~(STROBE | SCHEDULED_TX | RX_SCAN | CCA), 0U)
+      << "a retired capability bit is sent as 0";
 }
 
 TEST(Sx1262Info, TheLargestFrameFitsOneQueuedRxEvent) {

@@ -81,6 +81,12 @@ class RadioCommands {
   [[nodiscard]] virtual const RadioConfig &config(uint8_t radio) const = 0;
   /// The state of radio @p radio.
   [[nodiscard]] virtual RadioState state(uint8_t radio) const = 0;
+  /// True while a command of radio @p radio waits for a frame or a transmission to end (spec §2.2: a retune or
+  /// an `rx_scan` behind a frame, and a command that arrived during a transmission).
+  [[nodiscard]] virtual bool command_waiting(uint8_t radio) const = 0;
+  /// True while a `get_rssi` of any radio has not been answered: its reading has not arrived yet. The
+  /// dispatcher takes no command meanwhile, so replies leave in the order of their commands.
+  [[nodiscard]] virtual bool reading_pending() const = 0;
   /// The `event_mask` in force (`bridle::event_mask` bits).
   [[nodiscard]] virtual uint8_t event_mask() const = 0;
 
@@ -123,8 +129,10 @@ class RadioCommands {
   virtual void tx(uint8_t radio, uint8_t cmd_seq, const codec::Tx &command) = 0;
   /// `rx_scan`: receive while cycling through the list.
   virtual void rx_scan(uint8_t radio, const codec::RxScan &command) = 0;
-  /// `get_rssi`: the radio is receiving. @return the instantaneous level in dBm.
-  virtual int8_t rssi(uint8_t radio) = 0;
+  /// `get_rssi` (spec §3.1): the radio is receiving, no command waits and no reading is pending. Asks the radio for
+  /// a fresh reading; the `rssi` reply for @p cmd_seq is queued when it arrives, or an `error(radio_fault)` when the
+  /// radio cannot take one.
+  virtual void request_rssi(uint8_t radio, uint8_t cmd_seq) = 0;
 };
 
 }  // namespace kite::core

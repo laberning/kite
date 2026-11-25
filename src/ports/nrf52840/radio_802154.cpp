@@ -189,6 +189,13 @@ void Radio802154::poll() {
     NRF_CLOCK->TASKS_HFCLKSTART = 1;
     hfxo_restarts_++;
   }
+  if (rssi_requested_) {
+    const core::CriticalSection section(clock_);
+    // Again inside: the core's reading deadline runs from a timer interrupt and may have idled the radio meanwhile,
+    // which drops the request; taking it anyway would answer a reading the core has already ended with a fault.
+    if (rssi_requested_)
+      take_rssi_if_due_();
+  }
   // A transmission whose TXEN was missed, or whose clear-channel check never ended, would leave
   // the core waiting for a `tx_done` for ever. The state is shared with the interrupt, so look and
   // act inside the core's critical section.
@@ -241,6 +248,7 @@ void Radio802154::set_receive_shorts_() { RADIO->SHORTS = RX_SHORTS; }
 void Radio802154::start_receiver_(uint32_t freq_hz) {
   freq_hz_ = freq_hz;
   frame_active_ = false;
+  listen_asked_us_ = clock_.now_us();                         // the settle of a reading counts from here
   RADIO->FREQUENCY = model::frequency_register(freq_hz);      // decision point: the next RXEN
   RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);  // decision point: the next START
   clear_events();
@@ -258,7 +266,8 @@ void Radio802154::idle() {
   cancel_scheduled_();
   mode_ = Mode::IDLE;
   frame_active_ = false;
-  RADIO->SHORTS = 0;  // before the disable: DISABLED -> RXEN must not bring the receiver back
+  rssi_requested_ = false;  // a reading needs a listening receiver; the core answers its own open one
+  RADIO->SHORTS = 0;        // before the disable: DISABLED -> RXEN must not bring the receiver back
   request_disable();
 }
 
@@ -268,20 +277,46 @@ void Radio802154::receive(uint32_t freq_hz) {
   start_receiver_(freq_hz);
 }
 
-bool Radio802154::read_rssi(int8_t &dbm) {
-  // A receiver that is still ramping up has no valid sample yet; the ramp is 40 µs, so wait it out
-  // (this runs in a command handler, and the case is a get_rssi right after rx_on).
-  const uint32_t started_us = clock_.now_us();
-  while ((RADIO->STATE & RADIO_STATE_STATE_Msk) == RADIO_STATE_STATE_RxRu &&
-         core::elapsed_us(started_us, clock_.now_us()) < model::RAMP_UP_US + model::MIN_ARM_US) {
+void Radio802154::request_rssi() {
+  // The reading is not taken here. After a retune or a transmission the receiver first goes through the disable of the
+  // old frequency and the ramp-up, and the RSSI needs model::RSSI_SETTLE_US more before it shows the level of the new
+  // frequency (a sample taken at once read 8 to 10 dB low on the bench). Waiting that out with interrupts off would
+  // stretch this command's critical section by hundreds of µs (ADR 0005's budget is 100 µs), so the request is stored
+  // and poll() takes the sample once it is due. A receiver that has listened for long is due at once and answers
+  // from inside this call.
+  rssi_requested_ = true;
+  take_rssi_if_due_();
+  if constexpr (model::RSSI_SPIN) {
+    // Measuring build only: sample at the settle exactly instead of on the next pass (model::RSSI_SPIN).
+    const uint32_t started_us = clock_.now_us();
+    while (rssi_requested_ && core::elapsed_us(started_us, clock_.now_us()) < model::RSSI_SPIN_CAP_US)
+      take_rssi_if_due_();
   }
+}
+
+void Radio802154::take_rssi_if_due_() {
+  const uint32_t state = radio_state();
+  const bool listening = state == RADIO_STATE_STATE_Rx || state == RADIO_STATE_STATE_RxIdle;
+  switch (model::rssi_step(listen_asked_us_, clock_.now_us(), listening)) {
+    case model::RssiStep::WAIT:
+      return;
+    case model::RssiStep::FAULT:
+      rssi_requested_ = false;
+      events_->on_radio_fault(index_, FAULT_RSSI_NOT_MEASURED);
+      return;
+    case model::RssiStep::SAMPLE:
+      break;
+  }
+  rssi_requested_ = false;
+  // The sample takes RSSIPERIOD (0.25 µs by the product specification); the wait is a bound, not the expected time.
   RADIO->EVENTS_RSSIEND = 0;
   RADIO->TASKS_RSSISTART = 1;
-  const uint32_t sample_start_us = clock_.now_us();
-  while (RADIO->EVENTS_RSSIEND == 0 && core::elapsed_us(sample_start_us, clock_.now_us()) < model::MIN_ARM_US) {
+  if (!model::wait_for([] { return RADIO->EVENTS_RSSIEND != 0; }, model::MIN_ARM_US,
+                       [this] { return clock_.now_us(); })) {
+    events_->on_radio_fault(index_, FAULT_RSSI_NOT_MEASURED);  // no sample: RSSISAMPLE still holds an earlier one
+    return;
   }
-  dbm = model::rssi_dbm(static_cast<uint8_t>(RADIO->RSSISAMPLE));
-  return true;
+  events_->on_rssi(index_, model::rssi_dbm(static_cast<uint8_t>(RADIO->RSSISAMPLE)));
 }
 
 // === Transmitting ===
@@ -410,6 +445,7 @@ void Radio802154::on_transmit_end_() {
     // receive buffer (named at FRAMESTART already; again here for a frame whose FRAMESTART was not seen) and the
     // receive shortcuts, which the frame just sent had no use for.
     mode_ = Mode::RX;
+    listen_asked_us_ = end_us;  // the receiver comes back from the end of the frame: its RSSI settles from here
     RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
     RADIO->SHORTS = RX_SHORTS;
   } else {

@@ -10,6 +10,8 @@
 /// @ingroup kite_models
 
 #include "bridle_enums.h"
+#include "core/reading_deadline.h"
+#include "core/time.h"
 #include "hal/radio_hal.h"
 
 #include <cstddef>
@@ -33,8 +35,8 @@ static constexpr uint16_t STROBE_JITTER_US = 5;
 
 /// The radio's descriptor: one 802.15.4 radio, channel centres 2405..2480 MHz (spec §1),
 /// `max_payload` 125 (a 127-byte PSDU minus the FCS the radio appends), TX power -40..+8 dBm.
-/// Capabilities: `strobe`, `scheduled_tx`, `rx_scan` and `cca`; no antenna diversity or FEM control (the
-/// nRF52840 has neither). The preamble is the profile's fixed one, so `max_preamble_bytes` is 0.
+/// Capabilities: `strobe`, `scheduled_tx`, `rx_scan` and `cca`; the retired capability bits are 0 (spec §4).
+/// The preamble is the profile's fixed one, so `max_preamble_bytes` is 0.
 hal::RadioInfo radio_info();
 
 /// The device capabilities of a Kite build for this chip: `bootloader` and `usb_cdc` (spec §3.2).
@@ -56,6 +58,103 @@ static constexpr uint32_t MIN_ARM_US = 5;
 /// specification; this is a margin. A clear-channel check that starts the receiver in place of a
 /// running one must leave it.
 static constexpr uint32_t RADIO_DISABLE_US = 20;
+
+/// From a receiver being asked to listen on a frequency (a retune, or the end of a frame sent with `then_rx`) to it
+/// listening, in µs: the disable of what the radio was doing (RADIO_DISABLE_US), then the ramp-up (RAMP_UP_US).
+static constexpr uint32_t RSSI_LISTEN_US = RADIO_DISABLE_US + RAMP_UP_US;
+
+/// The longest a `get_rssi` waits for the receiver to listen on the commanded frequency, in µs: RSSI_LISTEN_US with
+/// MIN_ARM_US to spare. A receiver that is not listening by then has no reading to give and the port reports a fault
+/// instead of returning the register's old value.
+static constexpr uint32_t RSSI_READY_WAIT_US = RSSI_LISTEN_US + MIN_ARM_US;
+
+#ifndef KITE_NRF_RSSI_SETTLE_US
+/// The settle a build uses unless the make variable `KITE_NRF_RSSI_SETTLE_US` names another, for a re-measurement
+/// (docs/testing.md); the figure is RSSI_SETTLE_US's.
+#define KITE_NRF_RSSI_SETTLE_US 15
+#endif
+
+/// How long the receiver must have listened on a frequency, beyond RSSI_LISTEN_US, before the RSSI sample shows the
+/// level of that frequency, in µs. Measured on the bench with the method of docs/testing.md: a build that samples
+/// exactly at the settle (KITE_NRF_RSSI_SPIN), a reference board sending a carrier on the new frequency before the
+/// command, and per round one reading in the same write as the retuning `rx_on` against one in its own write
+/// 0.27 to 21 ms later, pairs more than 10 dB apart (a reading in a gap of the carrier) set apart. With the 60 µs of
+/// RSSI_LISTEN_US, 10 µs more is the smallest swept value (0, 10, 20 µs, ...) whose readings match the settled level
+/// on average: at 0 µs 12 of 80 pairs read 2 to 10 dB low (mean -0.86 dB), at 10 µs 2 of 80 (mean -0.09 dB), at 15 µs
+/// none (mean +0.26 dB). The constant is 10 µs plus 50 %, 15 µs. A sample taken as soon as the radio entered Rx,
+/// before RSSI_LISTEN_US, read 8 to 10 dB low. The product specification's figure is the separate
+/// RSSI_SETTLE_DATASHEET_US, which happens to be equal.
+static constexpr uint32_t RSSI_SETTLE_US = KITE_NRF_RSSI_SETTLE_US;
+
+/// True while the default of RSSI_SETTLE_US is an unmeasured placeholder. The release check refuses an image while
+/// core::reading::BOUNDS_ARE_PLACEHOLDERS is true, and the assertion below keeps that flag from being cleared while
+/// this one is set, so a release cannot ship an unmeasured settle. RSSI_SETTLE_US is measured, so it is false.
+static constexpr bool RSSI_SETTLE_IS_PLACEHOLDER = false;
+static_assert(!RSSI_SETTLE_IS_PLACEHOLDER || core::reading::BOUNDS_ARE_PLACEHOLDERS,
+              "measure the RSSI settle, docs/testing.md, before the reading bounds are final");
+
+#ifdef KITE_NRF_RSSI_SPIN
+#ifndef KITE_RSSI_PROBE
+#error "KITE_NRF_RSSI_SPIN is for a measuring build: build it with KITE_RSSI_PROBE=1 and never release it"
+#endif
+#endif
+
+/// Whether this build makes `request_rssi()` spin until the sample is taken (`make build KITE_NRF_RSSI_SPIN=1`, only
+/// with KITE_RSSI_PROBE). A request that is not due when the command arrives is otherwise sampled on the next
+/// `poll()` pass, about 190 µs later, so a sweep of RSSI_SETTLE_US cannot resolve a value below one pass. The spin
+/// samples at the settle exactly, at the price of a critical section as long as RSSI_LISTEN_US + RSSI_SETTLE_US after a
+/// retune, RSSI_SPIN_CAP_US at most (ADR 0005's budget is 100 µs). For measurement only; a release build never contains
+/// it.
+#ifdef KITE_NRF_RSSI_SPIN
+static constexpr bool RSSI_SPIN = true;
+#else
+static constexpr bool RSSI_SPIN = false;
+#endif
+
+/// The longest the measuring spin (RSSI_SPIN) waits for the request to be taken, in µs. A request taken sooner ends
+/// it; one that is not due or faulted by then is left to poll().
+static constexpr uint32_t RSSI_SPIN_CAP_US = 3000;
+
+/// The RSSI settling time after a signal level change, in µs, as the nRF52840 Product Specification states it
+/// (v1.5, 6.20.15.9 "Received signal strength indicator (RSSI) specifications", `RSSISETTLE` 15 µs; the text of 6.20.8
+/// says the RSSI settles "approximately" then). The datasheet's figure, kept apart from the measured RSSI_SETTLE_US;
+/// the sample period `RSSIPERIOD` of the same table is 0.25 µs, far inside MIN_ARM_US.
+static constexpr uint32_t RSSI_SETTLE_DATASHEET_US = 15;
+
+/// The longest a `get_rssi` reading takes on this radio, in µs: the wait for the receiver (RSSI_READY_WAIT_US), its
+/// settle (RSSI_SETTLE_US), then the sample, which the port allows MIN_ARM_US (hal::RadioInfo::rssi_ready_us). A
+/// reading on a channel listened on for longer takes none of the first two.
+static constexpr uint32_t RSSI_READING_MAX_US = RSSI_READY_WAIT_US + RSSI_SETTLE_US + MIN_ARM_US;
+
+/// What the port does next for a `get_rssi` that is waiting for the receiver (rssi_step()).
+enum class RssiStep : uint8_t {
+  WAIT,    ///< Not yet: look again on the next pass.
+  SAMPLE,  ///< The receiver listens and its RSSI has settled: take the sample now.
+  FAULT,   ///< The receiver did not come up in RSSI_READY_WAIT_US: no reading can be given.
+};
+
+/// The next step of a reading, from @p asked_us (when the receiver was asked to listen on its frequency, on the
+/// `t_us` clock), @p now_us and whether the radio is in a receiving state. The settle counts from the ask, so a
+/// reading on a channel listened on for longer is due at once, and one right after a retune or a transmission waits
+/// out the rest of RSSI_LISTEN_US + RSSI_SETTLE_US. Spans are elapsed times, right across the wrap of the clock.
+/// A stamp older than the wrap (about 71.6 minutes) looks recent and costs one settle, never a premature sample.
+constexpr RssiStep rssi_step(uint32_t asked_us, uint32_t now_us, bool listening) {
+  const uint32_t elapsed_us = core::elapsed_us(asked_us, now_us);
+  if (!listening)
+    return elapsed_us >= RSSI_READY_WAIT_US ? RssiStep::FAULT : RssiStep::WAIT;
+  return elapsed_us >= RSSI_LISTEN_US + RSSI_SETTLE_US ? RssiStep::SAMPLE : RssiStep::WAIT;
+}
+
+/// Waits until @p done() holds or @p limit_us have passed on the clock @p now_us(), polling both: the wait of a
+/// `get_rssi` for its sample. The span is measured as an elapsed time, so it is right across the wrap of the `t_us`
+/// clock; it is a template so that the host tests can run it on a fake register and clock.
+/// @return whether @p done() holds at the end.
+template<class Done, class Now> bool wait_for(Done done, uint32_t limit_us, Now now_us) {
+  const uint32_t started_us = now_us();
+  while (!done() && core::elapsed_us(started_us, now_us()) < limit_us) {
+  }
+  return done();
+}
 
 /// How long the receiver must have been listening before the end of a frame's SFD to synchronise on
 /// the frame, in µs. The preamble (4 octets, 128 µs) and the SFD (32 µs) take 160 µs on the air; a

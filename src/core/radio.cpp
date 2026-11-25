@@ -30,6 +30,7 @@ Radio::Radio(uint8_t index, hal::RadioHal &hal, const Env &env)
       freq_hz_(hal.info().band_min_hz),
       end_timer_(&Radio::end_timeout_thunk, this),
       sync_timer_(&Radio::sync_timeout_thunk, this),
+      reading_timer_(&Radio::reading_timeout_thunk, this),
       strobe_(hal, env.platform),
       scan_(env.timers, env.platform, *this) {}
 
@@ -51,6 +52,8 @@ void Radio::reset() {
   clear_frame_();
   retune_pending_ = false;
   after_tx_ = AfterTx::AS_REQUESTED;
+  rssi_pending_ = false;
+  env_.timers.cancel(reading_timer_);
   mode_ = Mode::IDLE;
   hal_.idle();
 }
@@ -123,6 +126,9 @@ void Radio::begin_scan_() {
 }
 
 void Radio::scan_hop(uint32_t freq_hz) {
+  if (freq_hz == freq_hz_)
+    return;  // e.g. a one-frequency list: the receiver is already there, and restarting it would lose the frames whose
+             // preamble began within its start-up and sync lead (spec §3.1: such a hop does not restart the receiver)
   freq_hz_ = freq_hz;
   hal_.receive(freq_hz_);
 }
@@ -175,12 +181,30 @@ void Radio::idle() {
   hal_.idle();
 }
 
-int8_t Radio::rssi() {
-  int8_t dbm = 0;
-  const bool receiving = hal_.read_rssi(dbm);
-  assert(receiving);  // the dispatcher answers `not_receiving` unless the radio receives
-  (void) receiving;
-  return dbm;
+void Radio::request_rssi(uint8_t cmd_seq) {
+  assert(!rssi_pending_ && (mode_ == Mode::RX));  // the dispatcher answered every other state, and gates commands
+  rssi_pending_ = true;  // before the call: a port that can answer at once does so from inside it
+  rssi_seq_ = cmd_seq;
+  env_.timers.arm(reading_timer_,
+                  env_.platform.now_us() + reading::deadline_us(config_.profile, hal_.info().rssi_ready_us));
+  hal_.request_rssi();
+}
+
+void Radio::reading_timeout_thunk(void *self) { static_cast<Radio *>(self)->on_reading_overdue_(); }
+
+void Radio::on_reading_overdue_() {
+  if (!rssi_pending_)
+    return;
+  on_radio_fault(reading::FAULT_READING_OVERDUE);  // answers the get_rssi with the fault and leaves the radio idle
+}
+
+void Radio::on_rssi(int8_t dbm) {
+  if (!rssi_pending_)
+    return;
+  rssi_pending_ = false;
+  env_.timers.cancel(reading_timer_);
+  env_.queue.reply(MsgType::RSSI, codec::Rssi{rssi_seq_, index_, dbm});
+  scan_.on_reading_done();  // a hop the reading held goes on now (spec §3.1: the dwell is extended once)
 }
 
 void Radio::tx(uint8_t cmd_seq, const codec::Tx &command) {
@@ -409,7 +433,15 @@ void Radio::on_tx_busy(int8_t energy_dbm) {
 
 void Radio::on_radio_fault(uint16_t code) {
   env_.stats.tx_err += mode_ == Mode::TX ? 1U : 0U;
-  const uint8_t cmd_seq = mode_ == Mode::TX ? tx_.cmd_seq : 0;
+  // The fault names the command it ends: the transmission, or the reading the radio cannot take (spec §3.1).
+  uint8_t cmd_seq = 0;
+  if (mode_ == Mode::TX) {
+    cmd_seq = tx_.cmd_seq;
+  } else if (rssi_pending_) {
+    cmd_seq = rssi_seq_;
+  }
+  rssi_pending_ = false;
+  env_.timers.cancel(reading_timer_);
   env_.queue.reply(MsgType::ERROR, codec::Error{cmd_seq, static_cast<uint8_t>(bridle::ErrorCode::RADIO_FAULT), code});
   env_.logger.log(LogLevel::ERROR, "radio %u fault %u", index_, code);
   // The chip's state is unknown: stop it and leave the radio idle.

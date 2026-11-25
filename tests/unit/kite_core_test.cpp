@@ -235,7 +235,13 @@ TEST_F(KiteCoreTest, Events_AbortsFaultsAndTheLevelReachTheRadioThatOwnsThem) {
   core.set_event_mask(::bridle::event_mask::RX_ABORT);
   core.rx_on(1, io868::CH2, false);
   chip1.rssi_dbm_ = -71;
-  EXPECT_EQ(core.rssi(1), -71);  // asked of the radio that listens, answered by its chip
+  chip1.hold_rssi_ = true;
+  core.request_rssi(1, 4);  // asked of the radio that listens, answered by its chip when it has a reading
+  EXPECT_EQ(chip1.rssi_requests_, 1);
+  EXPECT_EQ(chip0.rssi_requests_, 0);
+  EXPECT_TRUE(core.reading_pending());
+  chip1.events()->on_rssi(1, -71);
+  EXPECT_FALSE(core.reading_pending());
   chip1.events()->on_frame_start(1, 100, ieee802154::rx_end_deadline_us(100, 16), 16);
   chip1.events()->on_rx_abort(1, 200, static_cast<uint8_t>(::bridle::RxAbortReason::BAD_PHR));
   EXPECT_EQ(core.stats().rx_abort, 1U);
@@ -288,6 +294,66 @@ TEST_F(KiteCoreTest, Poll_AnswersCommandsAndForwardsReceivedFramesInOrder) {
   EXPECT_EQ(core.state(0), RadioState::RX);
   for (size_t i = 0; i < messages.size(); i++)
     EXPECT_EQ(messages[i].seq, i);  // the event counter counts every message written
+}
+
+// === Reboot after the replies have left ===
+
+/// A link that takes no byte for its open-settle time, as the USB port does after a host opens it.
+class WithholdingLinkKiteCoreTest : public KiteCoreTest {
+ public:
+  static constexpr uint32_t WITHHOLD_MS = 300;  ///< The link's tx_withhold_max_ms(), as on USB.
+  static_assert(WITHHOLD_MS - 1 > REBOOT_DRAIN_MAX_MS, "the tests need a withholding longer than the drain time");
+
+  WithholdingLinkKiteCoreTest() {
+    link.set_tx_withhold_max_ms(WITHHOLD_MS);
+    link.set_write_budget(0);
+    core.start();
+    core.poll();
+    // The host opens the port and at once sends hello, then soft_reset.
+    link.inject(frame(static_cast<uint8_t>(MsgType::HELLO), 1));
+    link.inject(frame(static_cast<uint8_t>(MsgType::SOFT_RESET), 2));
+    core.poll();
+  }
+
+  /// Advances the clock by @p ms and runs one main-loop pass.
+  void pass_after(uint32_t ms) {
+    platform.uptime_ms_ += ms;
+    core.poll();
+  }
+};
+
+TEST_F(WithholdingLinkKiteCoreTest, SoftResetWaitsForALinkThatStillWithholdsBytesAndTheRepliesLeaveFirst) {
+  pass_after(WITHHOLD_MS - 1);  // past REBOOT_DRAIN_MAX_MS alone, still inside the link's withholding
+  EXPECT_EQ(platform.soft_resets_, 0);
+  EXPECT_TRUE(link.from_core_.empty());
+  link.unlimited();  // the link has settled and takes the staged bytes
+  pass_after(1);
+  std::vector<uint8_t> types;
+  for (const Wire &w : read_messages(link.from_core_))
+    types.push_back(w.msg_type);
+  EXPECT_EQ(types, (std::vector<uint8_t>{static_cast<uint8_t>(MsgType::READY), static_cast<uint8_t>(MsgType::READY),
+                                         static_cast<uint8_t>(MsgType::ACK)}))
+      << "boot ready, the answer to hello, the ack of soft_reset";
+  EXPECT_EQ(platform.soft_resets_, 1) << "the reboot follows the replies";
+}
+
+TEST_F(WithholdingLinkKiteCoreTest, SoftResetStillHappensWhenTheLinkNeverAcceptsAByte) {
+  pass_after(reboot_drain_bound_ms(WITHHOLD_MS) - 1);
+  EXPECT_EQ(platform.soft_resets_, 0);
+  pass_after(2);
+  EXPECT_EQ(platform.soft_resets_, 1);
+  EXPECT_TRUE(link.from_core_.empty());
+}
+
+TEST_F(KiteCoreTest, SoftResetWithALinkThatTakesBytesAtOnceRebootsInThatPass) {
+  core.start();
+  core.poll();
+  link.inject(frame(static_cast<uint8_t>(MsgType::SOFT_RESET), 2));
+  core.poll();
+  EXPECT_EQ(platform.soft_resets_, 1);
+  const auto messages = read_messages(link.from_core_);
+  ASSERT_EQ(messages.size(), 2U);
+  EXPECT_EQ(messages[1].msg_type, static_cast<uint8_t>(MsgType::ACK));
 }
 
 }  // namespace

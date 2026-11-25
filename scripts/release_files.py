@@ -9,6 +9,7 @@ With --expect-tag the version must be that tag's: a dirty tree or a commit after
 
 import argparse
 import hashlib
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -88,6 +89,22 @@ def check_version(version, expect_tag):
     return None
 
 
+DEADLINE_HEADER = ROOT / "src" / "core" / "reading_deadline.h"
+PLACEHOLDER_LINE = re.compile(r"^static constexpr bool BOUNDS_ARE_PLACEHOLDERS = (true|false);", re.MULTILINE)
+
+
+def check_reading_bounds(header_text):
+    """None when the `get_rssi` reply bounds in the firmware's reading deadline are the specification's, else the
+    reason a release is refused: the figures are placeholders (or the flag that says so cannot be found)."""
+    found = PLACEHOLDER_LINE.search(header_text)
+    if found is None:
+        return "src/core/reading_deadline.h has no BOUNDS_ARE_PLACEHOLDERS line: the release check cannot tell"
+    if found.group(1) == "true":
+        return ("the get_rssi reply bounds in src/core/reading_deadline.h are placeholders: take the specification's "
+                "figures and clear BOUNDS_ARE_PLACEHOLDERS before a release")
+    return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, required=True, help="directory to write the release files into")
@@ -101,6 +118,10 @@ def main(argv=None):
         parser.error(f"no description for {', '.join(unknown)}: add it to BOARDS in {Path(__file__).name}")
     version = pio_version.version_from_describe(pio_version.describe(ROOT))
     reason = check_version(version, args.expect_tag)
+    if reason:
+        print(f"release_files.py: {reason}", file=sys.stderr)
+        return 1
+    reason = check_reading_bounds(DEADLINE_HEADER.read_text())
     if reason:
         print(f"release_files.py: {reason}", file=sys.stderr)
         return 1

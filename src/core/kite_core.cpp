@@ -4,6 +4,8 @@
 
 #include "core/kite_core.h"
 
+#include "core/critical_section.h"
+
 #include <cassert>
 
 namespace kite::core {
@@ -29,9 +31,19 @@ void KiteCore::start() {
 }
 
 void KiteCore::poll() {
+  if (RssiProbe::ENABLED)
+    rssi_probe_.pass_started(platform_.now_us());
   links_.poll_rx(dispatcher_);
   links_.pump_tx();
-  dispatcher_.service_reboot(links_.drained());
+  dispatcher_.service_reboot(links_.drained(), links_.tx_withhold_max_ms());
+  if (RssiProbe::ENABLED) {
+    // Formatted outside the section: vsnprintf takes about 100 µs, which a section would hold the interrupts for.
+    char line[RssiProbe::LINE_MAX + 1];
+    if (rssi_probe_.take_line(line, sizeof(line))) {
+      const CriticalSection section(platform_);
+      logger_.log(bridle::LogLevel::WARN, "%s", line);  // WARN: a release-level build sends it too (spec §3.2)
+    }
+  }
 }
 
 Radio &KiteCore::radio_(uint8_t index) {
@@ -53,6 +65,14 @@ const Radio &KiteCore::radio_(uint8_t index) const {
 const hal::RadioInfo &KiteCore::info(uint8_t radio) const { return radio_(radio).info(); }
 const RadioConfig &KiteCore::config(uint8_t radio) const { return radio_(radio).config(); }
 RadioState KiteCore::state(uint8_t radio) const { return radio_(radio).state(); }
+bool KiteCore::command_waiting(uint8_t radio) const { return radio_(radio).command_waiting(); }
+bool KiteCore::reading_pending() const {
+  for (uint8_t i = 0; i < radio_count_; i++) {
+    if (radio_(i).reading_pending())
+      return true;
+  }
+  return false;
+}
 
 void KiteCore::set_profile(uint8_t radio, bridle::PhyProfile profile) { radio_(radio).set_profile(profile); }
 void KiteCore::set_sfd(uint8_t radio, uint8_t sfd) { radio_(radio).set_sfd(sfd); }
@@ -99,7 +119,11 @@ void KiteCore::rx_scan(uint8_t radio, const codec::RxScan &command) {
   radio_(radio).rx_scan(command);
 }
 
-int8_t KiteCore::rssi(uint8_t radio) { return radio_(radio).rssi(); }
+void KiteCore::request_rssi(uint8_t radio, uint8_t cmd_seq) {
+  if (RssiProbe::ENABLED)
+    rssi_probe_.command_taken();
+  radio_(radio).request_rssi(cmd_seq);
+}
 
 // === Events from the radios ===
 
@@ -113,6 +137,11 @@ void KiteCore::on_tx_frame_done(uint8_t radio, uint32_t start_us, uint32_t end_u
   radio_(radio).on_tx_frame_done(start_us, end_us);
 }
 void KiteCore::on_tx_busy(uint8_t radio, int8_t energy_dbm) { radio_(radio).on_tx_busy(energy_dbm); }
+void KiteCore::on_rssi(uint8_t radio, int8_t dbm) {
+  radio_(radio).on_rssi(dbm);
+  if (RssiProbe::ENABLED)
+    rssi_probe_.reply_queued(platform_.now_us());
+}
 void KiteCore::on_radio_fault(uint8_t radio, uint16_t code) { radio_(radio).on_radio_fault(code); }
 
 }  // namespace kite::core

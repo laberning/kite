@@ -11,6 +11,7 @@
 #include "core/host_link.h"
 #include "core/logger.h"
 #include "core/radio.h"
+#include "core/rssi_probe.h"
 #include "core/stats.h"
 #include "core/timer_queue.h"
 #include "hal/core_events.h"
@@ -44,7 +45,8 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
 
   /// Announces the boot: stages the unsolicited `ready` (event counter 0) on every link.
   void start();
-  /// One main-loop pass: takes commands from the links, writes queued events to the host link.
+  /// One main-loop pass: takes commands from the links, writes queued events to the host link. A build that
+  /// measures the `get_rssi` reply (RssiProbe) also logs the reading it answered since the last pass.
   void poll();
 
   // === Parts, for the composition root and the tests ===
@@ -59,6 +61,8 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   [[nodiscard]] const hal::RadioInfo &info(uint8_t radio) const override;
   [[nodiscard]] const RadioConfig &config(uint8_t radio) const override;
   [[nodiscard]] RadioState state(uint8_t radio) const override;
+  [[nodiscard]] bool command_waiting(uint8_t radio) const override;
+  [[nodiscard]] bool reading_pending() const override;
   [[nodiscard]] uint8_t event_mask() const override { return event_mask_; }
   void set_profile(uint8_t radio, bridle::PhyProfile profile) override;
   void set_sfd(uint8_t radio, uint8_t sfd) override;
@@ -73,7 +77,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   void idle(uint8_t radio) override;
   void tx(uint8_t radio, uint8_t cmd_seq, const codec::Tx &command) override;
   void rx_scan(uint8_t radio, const codec::RxScan &command) override;
-  int8_t rssi(uint8_t radio) override;
+  void request_rssi(uint8_t radio, uint8_t cmd_seq) override;
 
   // === hal::CoreEvents ===
   void on_preamble(uint8_t radio, uint32_t t_us) override;
@@ -82,6 +86,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   void on_rx_abort(uint8_t radio, uint32_t t_us, uint8_t reason) override;
   void on_tx_frame_done(uint8_t radio, uint32_t start_us, uint32_t end_us) override;
   void on_tx_busy(uint8_t radio, int8_t energy_dbm) override;
+  void on_rssi(uint8_t radio, int8_t dbm) override;
   void on_radio_fault(uint8_t radio, uint16_t code) override;
 
  private:
@@ -100,6 +105,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   Logger logger_{queue_, event_mask_};          ///< Debug text.
   HostLinks links_{queue_, stats_, platform_};  ///< The host links.
   Dispatcher dispatcher_;                       ///< Command validation.
+  RssiProbe rssi_probe_;                        ///< The `get_rssi` reply measurement; idle unless RssiProbe::ENABLED.
   std::optional<Radio> radios_[MAX_RADIOS];     ///< The radios.
   uint8_t radio_count_{0};                      ///< Radios added.
 };

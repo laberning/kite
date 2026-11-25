@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <vector>
 
 namespace kite::test {
@@ -62,9 +63,11 @@ class FakeRadio : public hal::RadioHal {
     freq_hz_ = freq_hz;
     receive_freqs_.push_back(freq_hz);
   }
-  bool read_rssi(int8_t &dbm) override {
-    dbm = rssi_dbm_;
-    return receiving_;
+  /// Records the request and, unless a test holds it, answers at once with @ref rssi_dbm_ as a port that can does.
+  void request_rssi() override {
+    rssi_requests_++;
+    if (!hold_rssi_)
+      answer_rssi();
   }
   void transmit(const hal::TxRequest &request) override {
     Transmission t;
@@ -73,6 +76,15 @@ class FakeRadio : public hal::RadioHal {
     t.request.psdu = nullptr;
     transmissions_.push_back(std::move(t));
     receiving_ = false;
+  }
+
+  /// Plays the port's answer to the open request: the reading @ref rssi_dbm_, to @ref reading_sink when a test
+  /// drives a core object directly, else to the attached core.
+  void answer_rssi() {
+    if (reading_sink)
+      reading_sink(rssi_dbm_);
+    else
+      events_->on_rssi(index_, rssi_dbm_);
   }
 
   /// The core's event sink, once attached; tests call its on_* methods to play the radio.
@@ -95,7 +107,11 @@ class FakeRadio : public hal::RadioHal {
       0};                          ///< What check_gfsk() adds to the requested bandwidth, as a chip's step would.
   int8_t requested_power_dbm_{0};  ///< Last set_tx_power() request.
   int8_t applied_power_dbm_{0};    ///< What set_tx_power() answers; a test sets it.
-  int8_t rssi_dbm_{-60};           ///< What read_rssi() reports.
+  int8_t rssi_dbm_{-60};           ///< The reading answer_rssi() reports.
+  int rssi_requests_{0};           ///< How many times request_rssi() was called.
+  std::function<void(int8_t)>
+      reading_sink;        ///< Where answer_rssi() sends the reading, if the test has no attached core.
+  bool hold_rssi_{false};  ///< request_rssi() does not answer while a test sets this: the test calls answer_rssi().
 
  private:
   hal::RadioInfo info_;               ///< Advertised facts.
@@ -201,6 +217,11 @@ class FakeLink : public hal::LinkHal {
   /// Makes tx_idle() false (@p busy) or true: the transmitter still holds bytes write() took.
   void set_tx_busy(bool busy) { tx_busy_ = busy; }
 
+  [[nodiscard]] uint32_t tx_withhold_max_ms() const override { return withhold_ms_; }
+  /// Sets what tx_withhold_max_ms() reports, as a USB link that waits out the host's open does. The fake itself
+  /// withholds nothing: a test holds bytes back with set_write_budget() for as long as it likes.
+  void set_tx_withhold_max_ms(uint32_t ms) { withhold_ms_ = ms; }
+
   /// Makes the next take_opened() true, as a host opening the port does.
   void host_opens() { opened_ = true; }
   /// Makes the next take_closed() true, as a host closing the port does.
@@ -221,6 +242,7 @@ class FakeLink : public hal::LinkHal {
   bool opened_{false};             ///< A host opened the link since take_opened() last said so.
   bool closed_{false};             ///< A host closed the link since take_closed() last said so.
   bool tx_busy_{false};            ///< The transmitter holds bytes (tx_idle() is false).
+  uint32_t withhold_ms_{0};        ///< What tx_withhold_max_ms() reports.
 };
 
 }  // namespace kite::test

@@ -28,7 +28,7 @@ int8_t SimRadioBase::set_tx_power(int8_t requested_dbm) {
 
 void SimRadioBase::abandon_() {
   locked_id_ = 0;
-  for (SimClock::EventId *id : {&cca_event_, &start_event_, &end_event_})
+  for (SimClock::EventId *id : {&cca_event_, &start_event_, &end_event_, &rssi_event_})
     cancel_(*id);
   on_abandoned_();
 }
@@ -47,6 +47,7 @@ void SimRadioBase::reset() {
 
 void SimRadioBase::idle() {
   abandon_();
+  rssi_wanted_ = false;
   mode_ = Mode::IDLE;
 }
 
@@ -56,13 +57,29 @@ void SimRadioBase::receive(uint32_t freq_hz) {
   freq_hz_ = freq_hz;
   rx_ready_us_ = clock_.now_us() + timing_.rx_start_us;
   on_tuned_();
+  schedule_rssi_();
 }
 
-bool SimRadioBase::read_rssi(int8_t &dbm) {
-  if (mode_ != Mode::RX)
-    return false;
-  dbm = air_.energy_dbm(freq_hz_, clock_.now_us());
-  return true;
+void SimRadioBase::request_rssi() {
+  rssi_wanted_ = true;
+  schedule_rssi_();
+}
+
+void SimRadioBase::schedule_rssi_() {
+  if (!rssi_wanted_ || mode_ != Mode::RX)
+    return;
+  cancel_(rssi_event_);
+  const uint64_t due = rx_ready_us_ + timing_.rssi_settle_us;
+  auto report = [this] {
+    rssi_event_ = 0;
+    rssi_wanted_ = false;
+    events_->on_rssi(index_, air_.energy_dbm(freq_hz_, clock_.now_us()));
+  };
+  if (due <= clock_.now_us()) {
+    report();  // the receiver has listened long enough: the reading is taken now, inside the request
+  } else {
+    rssi_event_ = clock_.at(due, report);
+  }
 }
 
 // === Transmitting ===
@@ -70,6 +87,7 @@ bool SimRadioBase::read_rssi(int8_t &dbm) {
 void SimRadioBase::transmit(const hal::TxRequest &request) {
   assert(events_ != nullptr);
   abandon_();
+  rssi_wanted_ = false;
   mode_ = Mode::TX;
   auto tx = std::make_shared<PendingTx>();
   tx->request = request;

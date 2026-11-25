@@ -74,6 +74,7 @@ script-test: tools
 	@python3 scripts/release_files_test.py
 	@$(PY) scripts/bench_test.py
 	@$(PY) scripts/bench868_test.py
+	@$(PY) scripts/rssi_reply_test.py
 	@$(PY) scripts/session_replay_test.py
 	@$(PY) scripts/fuzz_seeds_test.py
 	@python3 scripts/check_doxygen_test.py
@@ -134,6 +135,10 @@ ASAN_HOST_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all -g -O1
 
 unit-test-asan:
 	@$(MAKE) --no-print-directory -j$(shell nproc) HOST_VARIANT=asan HOST_EXTRA_FLAGS="$(ASAN_HOST_FLAGS)" host-run
+
+# The suite again with the `get_rssi` reply measurement compiled in (src/core/rssi_probe.h), own object tree.
+unit-test-probe:
+	@$(MAKE) --no-print-directory -j$(shell nproc) HOST_VARIANT=probe HOST_EXTRA_FLAGS="-DKITE_RSSI_PROBE" host-run
 
 clean-host:
 	rm -rf build/host
@@ -249,7 +254,18 @@ KITE_UART_BAUD ?=
 # KITE_RSSI_SETTLE_US=N sets the SX1262 clear-channel check's settle time (a bench sweep rebuilds with each
 # value; the model's constant is the measured one).
 KITE_RSSI_SETTLE_US ?=
-FIRMWARE_FLAGS := $(if $(KITE_DEV),-DKITE_LOG_LEVEL=$(KITE_LOG_LEVEL) -DKITE_DEV=1) $(if $(KITE_UART_BAUD),-DKITE_UART_BAUD=$(KITE_UART_BAUD)) $(if $(KITE_RSSI_SETTLE_US),-DKITE_RSSI_SETTLE_US=$(KITE_RSSI_SETTLE_US))
+# KITE_NRF_RSSI_SETTLE_US=N sets how long the nRF52840 802.15.4 receiver listens before a `get_rssi` sample is trusted
+# (src/models/nrf52840_802154.h: a bench sweep rebuilds with each value; the model's constant is the measured one).
+KITE_NRF_RSSI_SETTLE_US ?=
+# KITE_NRF_RSSI_SPIN=1 makes the nRF52840 802.15.4 port's `request_rssi()` spin until the sample is taken, so a sweep of
+# KITE_NRF_RSSI_SETTLE_US samples at the settle exactly instead of on the next main-loop pass. For measurement only: it
+# lengthens a critical section, needs KITE_RSSI_PROBE=1 (the compiler refuses it without) and is never released.
+KITE_NRF_RSSI_SPIN ?=
+# KITE_RSSI_PROBE=1 builds the firmware that measures its `get_rssi` reply on its own clock: it logs, at warning level
+# (so a release-level build sends it too), one `rssi t=.. pass=.. prev=..` line per reading answered
+# (src/core/rssi_probe.h, scripts/rssi_reply.py). Everything else is the build without it.
+KITE_RSSI_PROBE ?=
+FIRMWARE_FLAGS := $(if $(KITE_DEV),-DKITE_LOG_LEVEL=$(KITE_LOG_LEVEL) -DKITE_DEV=1) $(if $(KITE_UART_BAUD),-DKITE_UART_BAUD=$(KITE_UART_BAUD)) $(if $(KITE_RSSI_SETTLE_US),-DKITE_RSSI_SETTLE_US=$(KITE_RSSI_SETTLE_US)) $(if $(KITE_NRF_RSSI_SETTLE_US),-DKITE_NRF_RSSI_SETTLE_US=$(KITE_NRF_RSSI_SETTLE_US)) $(if $(KITE_NRF_RSSI_SPIN),-DKITE_NRF_RSSI_SPIN=1) $(if $(KITE_RSSI_PROBE),-DKITE_RSSI_PROBE=1)
 FIRMWARE_ENV := $(if $(strip $(FIRMWARE_FLAGS)),PLATFORMIO_BUILD_FLAGS="$(strip $(FIRMWARE_FLAGS))")
 
 build:
@@ -264,6 +280,12 @@ upload:
 # The files of a release under build/release/: one kite-<version>-<board>.uf2 per board, SHA256SUMS and the
 # release notes. RELEASE_TAG=vX.Y.Z refuses a build whose version is not that tag's (the release workflow sets it).
 RELEASE_TAG ?=
+# A measuring build (KITE_RSSI_PROBE, KITE_NRF_RSSI_SPIN) is never a release: make refuses before it builds one.
+ifneq ($(filter release-files,$(MAKECMDGOALS)),)
+ifneq ($(strip $(KITE_RSSI_PROBE)$(KITE_NRF_RSSI_SPIN)),)
+$(error release-files: KITE_RSSI_PROBE and KITE_NRF_RSSI_SPIN are for measuring builds and never released)
+endif
+endif
 release-files: build-all
 	python3 scripts/release_files.py --out build/release $(if $(RELEASE_TAG),--expect-tag $(RELEASE_TAG)) $(BOARDS)
 
@@ -281,12 +303,12 @@ logs:
 # === Composite targets ========================================================
 # .github/workflows/ci.yml runs `make check`, so every target below runs in CI too.
 lint: format-check yamllint clang-tidy include-graph script-test bridle-check docs-link-check docs-prose-check doxygen-check
-test: unit-test unit-test-asan
+test: unit-test unit-test-asan unit-test-probe
 check: lint test build-all conformance-sim session-replay
 
 # The name Home IO Control also accepts.
 test-unit: unit-test
 
 .PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
-	docs-prose-check doxygen-check host-run unit-test unit-test-asan clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 logs lint \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 logs lint \
 	test check test-unit

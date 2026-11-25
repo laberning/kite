@@ -75,6 +75,7 @@ hal::RadioInfo radio_info() {
   info.caps = bridle::radio_caps::RX_SCAN | bridle::radio_caps::CCA;
   info.max_preamble_bytes = MAX_PREAMBLE_BYTES;
   info.ramp_up_us = RAMP_UP_US;
+  info.rssi_ready_us = RX_START_US + RSSI_SETTLE_US;
   return info;
 }
 

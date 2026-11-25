@@ -24,7 +24,10 @@ static constexpr uint16_t SCAN_DWELL_MIN_US = 200;
 /// runs it on one timer of the TimerQueue. The next hop falls due at the later of the dwell
 /// deadline (`dwell_us` after the last hop) and the end of the hold (`hold_us` after the last
 /// frame ended). A hop that falls due while a frame is arriving waits for it: the frame's end
-/// starts a new hold, so a train of frames keeps the radio on its frequency.
+/// starts a new hold, so a train of frames keeps the radio on its frequency. A hop that falls due
+/// while a signal reading is being taken waits for the reading (spec §3.1 `rx_scan`): the dwell is
+/// extended once, until on_reading_done(), and the scan then goes on with the next frequency of the
+/// list, whose dwell is a full one.
 ///
 /// The scan does not touch the radio itself. The owner supplies a Listener, tunes the chip when
 /// told to hop, and reports the frame ends that start a hold (`rx`, or `rx_abort` not caused by a
@@ -39,7 +42,10 @@ class Scan {
     virtual ~Listener() = default;
     /// True while a frame is arriving on the radio: a hop then waits (spec §3.1).
     [[nodiscard]] virtual bool frame_arriving() const = 0;
-    /// Moves the receiver to @p freq_hz; called only when no frame is arriving.
+    /// True while a signal reading is being taken on the frequency the scan is on: a hop then waits
+    /// for it (spec §3.1), and the owner calls on_reading_done() when it arrives.
+    [[nodiscard]] virtual bool reading_open() const = 0;
+    /// Moves the receiver to @p freq_hz; called only when no frame is arriving and no reading is open.
     virtual void scan_hop(uint32_t freq_hz) = 0;
   };
 
@@ -66,6 +72,10 @@ class Scan {
   /// the hold, and lets a hop that waited for the frame go on. Call only while running().
   void on_frame_end();
 
+  /// The reading that held a hop has arrived: the hop goes on now, unless a frame began meanwhile (its
+  /// end lets the hop go on, on_frame_end()). Does nothing when no hop was held or the scan is not running.
+  void on_reading_done();
+
  private:
   /// The timer fired: hop unless a frame is arriving.
   void on_timer_();
@@ -83,6 +93,7 @@ class Scan {
   uint16_t hold_us_{0};               ///< Stay after a frame ends, in µs; 0 = no hold.
   uint32_t due_us_{0};                ///< When the next hop falls due, on the `t_us` clock.
   bool running_{false};               ///< Between begin() and end().
+  bool hop_held_{false};              ///< A hop fell due while a reading was open and waits for it.
 };
 
 }  // namespace kite::core

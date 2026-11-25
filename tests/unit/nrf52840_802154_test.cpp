@@ -34,7 +34,9 @@ TEST(Nrf52840Model, DescriptorCarriesTheCapsHomeIoControlRequires) {
   EXPECT_EQ(caps & required, required);
   EXPECT_NE(caps & bridle::radio_caps::CCA, 0u);
   EXPECT_EQ(radio_info().max_preamble_bytes, 0) << "the preamble of an 802.15.4 frame is fixed";
-  EXPECT_EQ(caps & (bridle::radio_caps::ANTENNA_DIVERSITY | bridle::radio_caps::FEM_CONTROL), 0u);
+  const uint32_t defined = bridle::radio_caps::STROBE | bridle::radio_caps::SCHEDULED_TX | bridle::radio_caps::RX_SCAN |
+                           bridle::radio_caps::CCA;
+  EXPECT_EQ(caps & ~defined, 0u) << "a retired capability bit is sent as 0 (spec §4)";
 }
 
 TEST(Nrf52840Model, EveryChannelCentreIsInsideTheBand) {
@@ -209,6 +211,106 @@ TEST(Nrf52840Model, LqiIsTheStoredByteTimesFourSaturating) {
 TEST(Nrf52840Model, LqiOfAFrameShorterThanThreeOctetsIsZero) {
   EXPECT_EQ(lqi_from_register(40, 2), 0);  // FCS only: the radio's value is not valid
   EXPECT_EQ(lqi_from_register(40, 3), 160);
+}
+
+// === The wait of a `get_rssi` for the receiver, across the clock wrap ===
+
+TEST(Nrf52840Model, TheWaitForTheReceiverEndsWhenItListensAlsoAcrossTheClockWrap) {
+  uint32_t clock = 0xFFFFFFF0U;  // 16 µs before the wrap; each look at the clock is 1 µs later
+  const auto now = [&clock] { return clock++; };
+  int looks = 0;
+  const auto listening = [&looks] { return ++looks > 40; };  // the receiver is up 40 looks, so past the wrap
+  EXPECT_TRUE(wait_for(listening, RSSI_READY_WAIT_US, now));
+}
+
+TEST(Nrf52840Model, TheWaitForTheReceiverGivesUpAfterItsLimitAlsoAcrossTheClockWrap) {
+  const uint32_t started = 0xFFFFFFF0U;
+  uint32_t clock = started;
+  const auto now = [&clock] { return clock++; };
+  uint32_t looks = 0;
+  const auto never = [&looks] {
+    looks++;
+    return false;
+  };
+  EXPECT_FALSE(wait_for(never, RSSI_READY_WAIT_US, now));
+  EXPECT_LT(looks, 3 * RSSI_READY_WAIT_US) << "a wait that straddles the wrap ends at its limit, not half a wrap later";
+  EXPECT_GE(clock - started, RSSI_READY_WAIT_US) << "and not before it: the wrap does not cut the wait short";
+}
+
+// === When a `get_rssi` may be sampled (rssi_step) ===
+
+/// What walk_reading() ended with: the look (µs after the ask) at which the step said SAMPLE or FAULT, or none.
+struct Walk {
+  bool sampled{false};
+  bool faulted{false};
+  uint32_t at_us{0};
+};
+
+/// Steps a reading asked at @p asked_us as the port does, one look per µs of the clock (which wraps with
+/// @p asked_us), with the receiver in a receiving state from @p listening_after_us on.
+Walk walk_reading(uint32_t asked_us, uint32_t listening_after_us, uint32_t looks) {
+  Walk walk;
+  for (uint32_t n = 0; n < looks; n++) {
+    const RssiStep step = rssi_step(asked_us, asked_us + n, n >= listening_after_us);
+    if (step != RssiStep::WAIT) {
+      walk.sampled = step == RssiStep::SAMPLE;
+      walk.faulted = step == RssiStep::FAULT;
+      walk.at_us = n;
+      break;
+    }
+  }
+  return walk;
+}
+
+TEST(Nrf52840Rssi, TheSampleIsTakenNoEarlierThanTheSettleAfterTheReceiverWasAskedToListen) {
+  // The stamp is the retune's or the end of a transmission's: the receiver is in an Rx state after RSSI_LISTEN_US and
+  // the sample waits out the settle on top.
+  const Walk walk = walk_reading(5000, RSSI_LISTEN_US, 10 * (RSSI_LISTEN_US + RSSI_SETTLE_US));
+  EXPECT_TRUE(walk.sampled);
+  EXPECT_EQ(walk.at_us, RSSI_LISTEN_US + RSSI_SETTLE_US);
+}
+
+TEST(Nrf52840Rssi, NoSampleIsTakenBeforeTheSettleHoweverEarlyTheStateReadsAsListening) {
+  // The state register still reads Rx for a moment after a retune is requested (the old receiver). The settle holds.
+  for (uint32_t elapsed = 0; elapsed < RSSI_LISTEN_US + RSSI_SETTLE_US; elapsed++)
+    EXPECT_EQ(rssi_step(7000, 7000 + elapsed, true), RssiStep::WAIT) << elapsed;
+  EXPECT_EQ(rssi_step(7000, 7000 + RSSI_LISTEN_US + RSSI_SETTLE_US, true), RssiStep::SAMPLE);
+}
+
+TEST(Nrf52840Rssi, AChannelListenedOnForLongIsSampledAtOnce) {
+  EXPECT_EQ(rssi_step(1000, 1000 + 500000, true), RssiStep::SAMPLE) << "500 ms of listening needs no further wait";
+}
+
+TEST(Nrf52840Rssi, TheSettleIsRightAcrossTheWrapOfTheClock) {
+  const uint32_t asked = 0xFFFFFFF0U;  // 16 µs before the wrap
+  const uint32_t due = RSSI_LISTEN_US + RSSI_SETTLE_US;
+  EXPECT_EQ(rssi_step(asked, asked + due - 1, true), RssiStep::WAIT);
+  EXPECT_EQ(rssi_step(asked, asked + due, true), RssiStep::SAMPLE);
+  const Walk walk = walk_reading(asked, RSSI_LISTEN_US, 2 * due);
+  EXPECT_TRUE(walk.sampled);
+  EXPECT_EQ(walk.at_us, due) << "a look that straddles the wrap neither cuts the settle short nor doubles it";
+}
+
+TEST(Nrf52840Rssi, AReceiverThatNeverListensIsAFaultNotASample) {
+  EXPECT_EQ(rssi_step(100, 100 + RSSI_READY_WAIT_US - 1, false), RssiStep::WAIT);
+  EXPECT_EQ(rssi_step(100, 100 + RSSI_READY_WAIT_US, false), RssiStep::FAULT);
+  EXPECT_EQ(rssi_step(100, 100 + RSSI_LISTEN_US + RSSI_SETTLE_US + 5000, false), RssiStep::FAULT)
+      << "after the settle a radio that is not receiving is never sampled";
+  const Walk walk = walk_reading(0xFFFFFFF0U, 1U << 30, 3 * RSSI_READY_WAIT_US);
+  EXPECT_TRUE(walk.faulted);
+  EXPECT_EQ(walk.at_us, RSSI_READY_WAIT_US) << "also across the wrap";
+}
+
+TEST(Nrf52840Rssi, TheAdvertisedReadingTimeCoversTheListenTheSettleAndTheSample) {
+  EXPECT_EQ(radio_info().rssi_ready_us, RSSI_READING_MAX_US);
+  EXPECT_GE(RSSI_READING_MAX_US, RSSI_LISTEN_US + RSSI_SETTLE_US + MIN_ARM_US);
+  EXPECT_GE(RSSI_READY_WAIT_US, RSSI_LISTEN_US) << "the fault waits for the ramp-up the model counts on";
+}
+
+TEST(Nrf52840Rssi, TheMeasuringSpinIsOffAndItsCapOutlastsAReadingAfterARetune) {
+  // Neither the plain nor the probe host build defines KITE_NRF_RSSI_SPIN; only a measuring firmware build does.
+  EXPECT_FALSE(RSSI_SPIN);
+  EXPECT_GT(RSSI_SPIN_CAP_US, RSSI_READY_WAIT_US + RSSI_SETTLE_US) << "the spin ends on the sample or the fault";
 }
 
 }  // namespace

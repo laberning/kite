@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace {
@@ -452,31 +453,156 @@ TEST_F(Sx1262PortTest, NoTransferEverRunsInsideACriticalSectionAndEveryCallbackD
   EXPECT_EQ(platform.critical_depth_, 0U);
 }
 
-// === RSSI ===
+// === Signal readings (spec §3.1 get_rssi) ===
 
-TEST_F(Sx1262PortTest, RssiIsNotAvailableInStandbyAndUnknownUntilTheFirstReadingOfAReception) {
-  int8_t dbm = 0;
-  EXPECT_FALSE(radio.read_rssi(dbm));
+/// The time a reading is trusted after `SetRx` finished: the chip's start-up and the RSSI settle.
+constexpr uint32_t RSSI_READY_US = m::RX_START_US + m::RSSI_SETTLE_US;
+
+TEST_F(Sx1262PortTest, ARssiRequestIsAnsweredOnlyOnceTheReceiverHasSettledAndWithTheChipsLevelThen) {
+  platform.now_ = 1000;
   start_rx();
-  ASSERT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, -127);
+  radio.request_rssi();
+  spi.reply(GET_RSSI_INST, {0, 0, 120});  // -60 dBm
+  platform.now_ = 1000 + RSSI_READY_US - 1;
+  radio.poll();
+  EXPECT_TRUE(events.readings.empty());
+  EXPECT_TRUE(spi.frames_with(GET_RSSI_INST).empty()) << "no reading is taken before the receiver is trusted";
+  platform.now_ = 1000 + RSSI_READY_US;
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-60});
+  EXPECT_EQ(spi.frames_with(GET_RSSI_INST).size(), 1U);
 }
 
-TEST_F(Sx1262PortTest, TheCachedRssiIsRefreshedOncePerMillisecondWhileReceiving) {
+TEST_F(Sx1262PortTest, EveryRequestTakesANewReadingAndNothingIsKeptBetweenThem) {
   start_rx();
-  spi.reply(GET_RSSI_INST, {0, 0, 120});  // -60 dBm
-  platform.now_ = 1500;
+  platform.now_ = 10000000;  // a channel listened on for a long time
+  spi.reply_once(GET_RSSI_INST, {0, 0, 120});
+  spi.reply_once(GET_RSSI_INST, {0, 0, 100});
+  radio.request_rssi();
   radio.poll();
-  int8_t dbm = 0;
-  ASSERT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, -60);
-  radio.poll();  // still fresh
-  EXPECT_EQ(spi.frames_with(GET_RSSI_INST).size(), 1U);
-  platform.now_ = 2600;
-  spi.reply(GET_RSSI_INST, {0, 0, 100});  // -50 dBm
+  radio.poll();  // nothing is open: the port reads nothing on its own
+  platform.now_ += 1;
+  radio.request_rssi();
   radio.poll();
-  ASSERT_TRUE(radio.read_rssi(dbm));
-  EXPECT_EQ(dbm, -50);
+  EXPECT_EQ(events.readings, (std::vector<int8_t>{-60, -50}));
+  EXPECT_EQ(spi.frames_with(GET_RSSI_INST).size(), 2U);
+}
+
+TEST_F(Sx1262PortTest, ARequestRightAfterARetuneWaitsForTheNewFrequencyAndReadsAfterIt) {
+  start_rx(CH2);
+  platform.now_ = 10000000;
+  radio.receive(CH3);
+  radio.request_rssi();
+  spi.clear_log();
+  spi.reply(GET_RSSI_INST, {0, 0, 100});
+  radio.poll();  // the retune runs: SetRfFrequency, SetRx
+  EXPECT_TRUE(events.readings.empty());
+  EXPECT_TRUE(spi.frames_with(GET_RSSI_INST).empty());
+  platform.now_ += RSSI_READY_US;
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-50});
+  const auto ops = spi.opcodes();
+  const auto tune = std::find(ops.begin(), ops.end(), SET_RF_FREQUENCY);
+  const auto rx = std::find(ops.begin(), ops.end(), SET_RX);
+  const auto read = std::find(ops.begin(), ops.end(), GET_RSSI_INST);
+  ASSERT_TRUE(tune != ops.end() && rx != ops.end() && read != ops.end());
+  EXPECT_LT(tune, rx);
+  EXPECT_LT(rx, read) << "the level is read after the chip listens on the new frequency";
+}
+
+TEST_F(Sx1262PortTest, ARequestRightAfterASendWithThenRxWaitsForThePostTransmissionSettle) {
+  radio.transmit(tx_request(8, true));
+  radio.poll();
+  spi.irq(m::IRQ_TX_DONE);
+  spi.edges.push_back(9000);
+  platform.now_ = 9000;
+  radio.poll();  // the frame is out: the chip listens again
+  radio.request_rssi();
+  spi.reply(GET_RSSI_INST, {0, 0, 120});
+  platform.now_ = 9000 + m::POST_TX_SETTLE_US - 1;
+  radio.poll();
+  EXPECT_TRUE(events.readings.empty()) << "the PA is still ramping down";
+  platform.now_ = 9000 + m::POST_TX_SETTLE_US;
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-60});
+}
+
+TEST_F(Sx1262PortTest, ARequestDuringAFrameIsAnsweredDuringIt) {
+  start_rx();
+  spi.irq(m::IRQ_PREAMBLE_DETECTED | m::IRQ_SYNC_WORD_VALID);
+  spi.edges.push_back(2000);
+  platform.now_ = 2000;
+  radio.poll();  // a frame is arriving
+  spi.reply(GET_RSSI_INST, {0, 0, 90});
+  radio.request_rssi();
+  platform.now_ = 2000 + RSSI_READY_US;
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-45}) << "a long frame does not hold the reply back";
+}
+
+TEST_F(Sx1262PortTest, AReceptionLongerThanHalfTheClockWrapStillAnswersAtOnce) {
+  platform.now_ = 1000;
+  start_rx();
+  // The main loop polls all along; three passes stand for it, each less than half the wrap after the one before.
+  for (uint32_t t : {1000000000U, 2000000000U, 3000000000U}) {
+    platform.now_ = t;
+    radio.poll();
+  }
+  spi.reply(GET_RSSI_INST, {0, 0, 120});
+  radio.request_rssi();
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-60}) << "the receiver listened all along: the reading is due";
+}
+
+TEST_F(Sx1262PortTest, AReadingThatIsOpenAcrossTheClockWrapIsAnsweredWhenTheReceiverHasSettled) {
+  platform.now_ = 0xFFFFFFF0U;  // the receiver starts 16 µs before the wrap, so its settle ends after it
+  start_rx();
+  radio.request_rssi();
+  spi.reply(GET_RSSI_INST, {0, 0, 120});
+  platform.now_ = 0xFFFFFFF0U + RSSI_READY_US - 1;  // just before the mark, past the wrap
+  radio.poll();
+  EXPECT_TRUE(events.readings.empty());
+  platform.now_ = 0xFFFFFFF0U + RSSI_READY_US;
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-60});
+}
+
+TEST_F(Sx1262PortTest, AnIdleReceiverTakesNoReading) {
+  start_rx();
+  radio.request_rssi();
+  radio.idle();
+  spi.clear_log();
+  platform.now_ = 10000000;
+  radio.poll();
+  radio.poll();
+  EXPECT_TRUE(events.readings.empty());
+  EXPECT_TRUE(spi.frames_with(GET_RSSI_INST).empty());
+}
+
+TEST_F(Sx1262PortTest, AReadingTheChipCannotGiveIsAFaultNotALevel) {
+  start_rx();
+  radio.request_rssi();
+  platform.now_ = RSSI_READY_US;
+  spi.busy_stuck = true;
+  radio.poll();
+  EXPECT_TRUE(events.readings.empty());
+  EXPECT_EQ(events.faults, (std::vector<uint16_t>{kite::ports::sx1262::fault::BUSY_TIMEOUT}));
+}
+
+TEST_F(Sx1262PortTest, AReadingAskedOfAFaultedRadioIsAnsweredWithTheFault) {
+  start_rx();
+  platform.now_ = RSSI_READY_US;
+  spi.busy_stuck = true;
+  radio.request_rssi();
+  radio.poll();  // the fault
+  spi.busy_stuck = false;
+  radio.receive(CH3);  // ignored by the faulted port, while the core counts the radio as receiving
+  radio.request_rssi();
+  radio.poll();
+  EXPECT_TRUE(events.readings.empty());
+  EXPECT_EQ(events.faults,
+            (std::vector<uint16_t>{kite::ports::sx1262::fault::BUSY_TIMEOUT, kite::ports::sx1262::fault::BUSY_TIMEOUT}))
+      << "a reading that is never answered would hold every command of the link";
 }
 
 // === Transmitting ===
@@ -574,8 +700,6 @@ TEST_F(Sx1262PortTest, WithoutThenRxTheChipIsLeftInStandbyByItsFallbackMode) {
   spi.edges.push_back(9000);
   radio.poll();
   EXPECT_TRUE(spi.frames_with(SET_RX).empty());
-  int8_t dbm = 0;
-  EXPECT_FALSE(radio.read_rssi(dbm));
 }
 
 TEST_F(Sx1262PortTest, TheTransmissionIsNeverReplacedByAnIntent) {
@@ -627,8 +751,9 @@ TEST_F(Sx1262PortTest, ABusyChannelWithThenRxLeavesTheChipReceivingOnTheFrequenc
   radio.poll();
   EXPECT_EQ(events.busy, (std::vector<int8_t>{-60}));
   EXPECT_TRUE(spi.frames_with(SET_STANDBY).empty());  // it keeps listening where it was
-  int8_t dbm = 0;
-  EXPECT_TRUE(radio.read_rssi(dbm));
+  radio.request_rssi();
+  radio.poll();
+  EXPECT_EQ(events.readings, std::vector<int8_t>{-60});
 }
 
 TEST_F(Sx1262PortTest, TheLevelAtTheThresholdIsBusy) {
@@ -747,11 +872,12 @@ TEST(Sx1262PortFaults, TheStartUpSurvivesABusFailureAtEveryTransfer) {
   EXPECT_EQ(transfers, 17U);  // the start-up's transfers, as the datasheet-order test above lists them
 }
 
-TEST(Sx1262PortFaults, AReceiveAndTheRssiRefreshSurviveABusFailureAtEveryTransfer) {
+TEST(Sx1262PortFaults, AReceiveAndAReadingSurviveABusFailureAtEveryTransfer) {
   sweep_bus_failures([](PortRig &rig) {
     rig.radio.receive(CH2);
+    rig.radio.request_rssi();  // asked with the retune, as the core does for `rx_on` and `get_rssi` in one pass
     rig.radio.poll();
-    rig.platform.now_ = 10000000;  // long enough for the RSSI refresh
+    rig.platform.now_ = 10000000;  // long enough for the receiver to settle
     rig.radio.poll();
     rig.radio.idle();
     rig.radio.poll();

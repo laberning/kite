@@ -2,7 +2,7 @@
 # conformance runner (the Bridle specification, §11): NAME, STATUS and, for a SKIP, the first words of its
 # reason. The run fails on any difference, so a check that quietly turns into a SKIP breaks the
 # build. The simulator is a dual-band board (an 802.15.4 radio 0 and a gfsk_raw radio 1), so every
-# scenario, F1 and F2 to F9 pass, and nothing is skipped.
+# scenario, F1 and F2 to F10 pass, and nothing is skipped.
 C1 PASS
 C8 PASS
 C9 PASS
@@ -22,6 +22,7 @@ C13 PASS
 C15 PASS
 C18 PASS
 C19 PASS
+C20 PASS
 F1 PASS
 F2 PASS
 F3 PASS
@@ -31,6 +32,7 @@ F6 PASS
 F7 PASS
 F8 PASS
 F9 PASS
+F10 PASS
 scenario boot_handshake PASS
 scenario ordering_around_tx PASS
 scenario retune_deferred_during_frame PASS
@@ -55,3 +57,13 @@ scenario rx_scan_refused_keeps_receive_state PASS
 scenario commands_during_a_transmission_are_acked_at_once_and_applied_after_it PASS
 scenario rx_on_listens_within_the_start_bound PASS
 scenario gfsk_rx_on_listens_within_the_start_bound PASS
+scenario get_rssi_behind_a_waiting_retune_is_busy PASS
+scenario gfsk_get_rssi_behind_a_waiting_retune_is_busy PASS
+scenario get_rssi_behind_a_waiting_scan_is_busy PASS
+scenario gfsk_get_rssi_behind_a_waiting_scan_is_busy PASS
+scenario a_later_command_replaces_one_that_waits PASS
+scenario a_refused_command_leaves_a_waiting_one_waiting PASS
+scenario gfsk_get_rssi_during_the_shortest_scan_dwell PASS
+scenario get_rssi_during_the_shortest_scan_dwell PASS
+scenario scan_on_one_frequency_keeps_a_frame_in_progress PASS
+scenario gfsk_scan_on_one_frequency_keeps_a_frame_in_progress PASS
