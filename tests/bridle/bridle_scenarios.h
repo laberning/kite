@@ -686,6 +686,83 @@ inline constexpr ScenarioEvent SCENARIO_20_EVENTS[] = {
     {1500, -1, SCENARIO_20_EVENT_0, 33},  // rx
 };
 
+// forced_rx_on_to_the_current_frequency_keeps_the_frame
+inline constexpr uint8_t SCENARIO_21_EVENT_0[] = {
+    0x82, 0x00, 0x1A, 0x8F, 0x06,
+};
+inline constexpr uint8_t SCENARIO_21_EVENT_1[] = {
+    0xC1, 0x00, 0x00, 0xC0, 0x02, 0x00, 0x00, 0x80, 0x08, 0x08, 0x92, 0xC4, 0x00, 0x01, 0x10, 0x01,
+    0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x03, 0xDF, 0xE3, 0x99,
+    0x9B,
+};
+inline constexpr uint8_t SCENARIO_21_EVENT_2[] = {
+    0xC1, 0x00, 0x00, 0x90, 0x0A, 0x00, 0x00, 0x80, 0x08, 0x08, 0x92, 0xC4, 0x00, 0x01, 0x10, 0x01,
+    0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x04, 0x60, 0x97, 0x45,
+    0x8C,
+};
+inline constexpr ScenarioHostStep SCENARIO_21_HOST[] = {
+    {300, 0x03, 26},  // rx_on
+};
+inline constexpr ScenarioEvent SCENARIO_21_EVENTS[] = {
+    {800, 0, SCENARIO_21_EVENT_0, 5},  // ack
+    {1500, -1, SCENARIO_21_EVENT_1, 33},  // rx
+    {4000, -1, SCENARIO_21_EVENT_2, 33},  // rx
+};
+
+// forced_rx_on_to_the_current_frequency_cancels_a_waiting_retune
+inline constexpr uint8_t SCENARIO_22_EVENT_0[] = {
+    0x82, 0x00, 0x1B, 0x06, 0x17,
+};
+inline constexpr uint8_t SCENARIO_22_EVENT_1[] = {
+    0x82, 0x00, 0x1C, 0xB9, 0x63,
+};
+inline constexpr uint8_t SCENARIO_22_EVENT_2[] = {
+    0xC1, 0x00, 0x00, 0xC0, 0x02, 0x00, 0x00, 0x80, 0x08, 0x08, 0x92, 0xC4, 0x00, 0x01, 0x10, 0x01,
+    0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x03, 0xDF, 0xE3, 0x99,
+    0x9B,
+};
+inline constexpr uint8_t SCENARIO_22_EVENT_3[] = {
+    0xC1, 0x00, 0x00, 0x84, 0x0C, 0x00, 0x00, 0x80, 0x08, 0x08, 0x92, 0xC4, 0x00, 0x01, 0x10, 0x01,
+    0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x05, 0xE9, 0x86, 0x83,
+    0xC8,
+};
+inline constexpr ScenarioHostStep SCENARIO_22_HOST[] = {
+    {200, 0x03, 27},  // rx_on
+    {300, 0x03, 28},  // rx_on
+};
+inline constexpr ScenarioEvent SCENARIO_22_EVENTS[] = {
+    {700, 0, SCENARIO_22_EVENT_0, 5},  // ack
+    {800, 1, SCENARIO_22_EVENT_1, 5},  // ack
+    {1500, -1, SCENARIO_22_EVENT_2, 33},  // rx
+    {4000, -1, SCENARIO_22_EVENT_3, 33},  // rx
+};
+
+// forced_rx_on_replaces_a_waiting_retune
+inline constexpr uint8_t SCENARIO_23_EVENT_0[] = {
+    0x82, 0x00, 0x1D, 0x30, 0x72,
+};
+inline constexpr uint8_t SCENARIO_23_EVENT_1[] = {
+    0x82, 0x00, 0x1E, 0xAB, 0x40,
+};
+inline constexpr uint8_t SCENARIO_23_EVENT_2[] = {
+    0xC2, 0x00, 0x00, 0xE8, 0x03, 0x00, 0x00, 0x80, 0x08, 0x08, 0x92, 0x04, 0x0A, 0x1E,
+};
+inline constexpr uint8_t SCENARIO_23_EVENT_3[] = {
+    0xC1, 0x00, 0x00, 0x9C, 0x08, 0x00, 0x00, 0x40, 0x90, 0x8A, 0x90, 0xC4, 0x00, 0x01, 0x10, 0x01,
+    0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x04, 0x60, 0x97, 0xE5,
+    0xA5,
+};
+inline constexpr ScenarioHostStep SCENARIO_23_HOST[] = {
+    {200, 0x03, 29},  // rx_on
+    {300, 0x03, 30},  // rx_on
+};
+inline constexpr ScenarioEvent SCENARIO_23_EVENTS[] = {
+    {700, 0, SCENARIO_23_EVENT_0, 5},  // ack
+    {800, 1, SCENARIO_23_EVENT_1, 5},  // ack
+    {1000, -1, SCENARIO_23_EVENT_2, 14},  // rx_abort
+    {4000, -1, SCENARIO_23_EVENT_3, 33},  // rx
+};
+
 /// The ieee802154_oqpsk_250k scenarios of scenarios.yaml, protocol 0.8, in file order.
 inline constexpr Scenario SCENARIOS[] = {
     {"ordering_around_tx", SCENARIO_0_HOST, 1, SCENARIO_0_EVENTS, 3},
@@ -709,6 +786,9 @@ inline constexpr Scenario SCENARIOS[] = {
     {"a_refused_command_leaves_a_waiting_one_waiting", SCENARIO_18_HOST, 5, SCENARIO_18_EVENTS, 8},
     {"get_rssi_during_the_shortest_scan_dwell", SCENARIO_19_HOST, 2, SCENARIO_19_EVENTS, 2},
     {"scan_on_one_frequency_keeps_a_frame_in_progress", SCENARIO_20_HOST, 0, SCENARIO_20_EVENTS, 1},
+    {"forced_rx_on_to_the_current_frequency_keeps_the_frame", SCENARIO_21_HOST, 1, SCENARIO_21_EVENTS, 3},
+    {"forced_rx_on_to_the_current_frequency_cancels_a_waiting_retune", SCENARIO_22_HOST, 2, SCENARIO_22_EVENTS, 4},
+    {"forced_rx_on_replaces_a_waiting_retune", SCENARIO_23_HOST, 2, SCENARIO_23_EVENTS, 4},
 };
 inline constexpr size_t SCENARIO_COUNT = sizeof(SCENARIOS) / sizeof(SCENARIOS[0]);
 

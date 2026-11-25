@@ -201,7 +201,7 @@ enum class InfoId : uint8_t {
   FW_VERSION = 0x01,  ///< ASCII
   BOARD = 0x02,  ///< ASCII
   RADIO = 0x03,  ///< Radio descriptor, one TLV per radio (layout in the table above)
-  RX_QUEUE_DEPTH = 0x04,  ///< u8, the event entries the co-processor keeps for `frame_start`, `rx`, `rx_abort`, `log` and `rx_overflow`; replies use entries reserved besides
+  RX_QUEUE_DEPTH = 0x04,  ///< u8, the largest number of event entries (`frame_start`, `rx`, `rx_abort`, `log` and `rx_overflow`) the co-processor keeps; fewer are kept while replies wait unread, each reply waiting unread taking the place of one event, so that every accepted command has a slot for its reply whatever the host leaves unread (§6)
   RESET_CAUSE = 0x05,  ///< u8: 0 power-on, 1 pin, 2 watchdog, 3 soft, 4 brown-out, 5 link takeover
 };
 
@@ -246,7 +246,7 @@ enum class ChipId : uint16_t {
 
 /// .ksy enum `rx_abort_reason`.
 enum class RxAbortReason : uint8_t {
-  NO_END_AFTER_SYNC = 0x01,
+  NO_END_AFTER_SYNC = 0x01,  ///< A frame whose sync word or SFD was seen but whose end was not, or a frame the radio could not deliver intact
   BAD_PHR = 0x02,
   ABORTED_FOR_TX = 0x03,
   FORCED_RETUNE = 0x04,
