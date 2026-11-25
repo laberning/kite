@@ -868,4 +868,153 @@ TEST(Nrf52840EndCaptureGate, TheCheckChainAndTheCaptureChannelAreNeverOnTogether
   }
 }
 
+// === A scheduled strobe through the gate ===
+
+/// The port's sequences for a strobe of @p slots frames and its main frame (Radio802154::transmit(),
+/// cancel_scheduled_(), arm_transmit_(), on_transmit_end_()), reduced to the calls they make on the gate, with the
+/// number of hardware steps each frame's arming took. The radio listens first, as it does when a `tx` with `at_time`
+/// arrives; the strobe's slots ask for no `then_rx`, the main frame does.
+struct StrobeRun {
+  size_t first_slot_steps{0};      ///< Hardware steps the first slot's arming took.
+  size_t later_slot_steps_max{0};  ///< The most any later slot's arming took.
+  size_t main_frame_arm_steps{0};  ///< Gate steps of the main frame's cancel step (the arming itself has none).
+  bool first_end_after_main_captured{
+      false};  ///< The `END` of a frame received after the main frame is read as a capture.
+};
+
+StrobeRun run_scheduled_strobe(SharedRegisterHw &hw, EndCaptureGate &gate, size_t slots, bool first_slot_with_check) {
+  StrobeRun run;
+  hw.now_us = 1000;
+  gate.reset(hw);
+  gate.enable_capture(hw, hw.now_us);  // receive(): the radio listens, the capture is on
+  const auto arm_frame = [&](bool then_rx, bool check) {
+    // transmit(): cancel_scheduled_() first, then the check's compare for a frame that asks for it. Nothing else of
+    // the gate runs while a frame is armed.
+    const size_t before = hw.ops.size();
+    gate.disable_capture(hw);
+    gate.cancel_compare();
+    if (check) {
+      gate.arm_compare(hw, hw.now_us + 400);
+      hw.check_chain_on = true;
+      hw.advance_to(hw.now_us + 400);
+      hw.check_chain_on = false;
+      gate.compare_done(hw);  // on_cca_sample_(): the compare has fired
+    }
+    (void) then_rx;  // not a gate step: the capture follows the frame (below)
+    return hw.ops.size() - before;
+  };
+  for (size_t k = 0; k < slots; k++) {
+    const size_t steps = arm_frame(false, k == 0 && first_slot_with_check);
+    if (k == 0)
+      run.first_slot_steps = steps;
+    else
+      run.later_slot_steps_max = std::max(run.later_slot_steps_max, steps);
+    hw.now_us += 1340;  // the slot goes out; its END finds the capture off
+    hw.end_event();
+  }
+  run.main_frame_arm_steps = arm_frame(true, false);
+  // The main frame ends (`PHYEND` handler): the receiver follows, so the capture is switched on.
+  hw.now_us += 1340;
+  hw.end_event();
+  gate.enable_capture(hw, hw.now_us);
+  hw.now_us += 400;  // the receiver is on and a frame ends
+  hw.end_event();
+  run.first_end_after_main_captured = gate.capture_valid(hw.reg) && hw.reg == hw.now_us;
+  return run;
+}
+
+TEST(Nrf52840StrobeThroughTheGate, ASlotAfterTheFirstTakesNoHardwareStepFromTheGate) {
+  // Every slot of the carrier is armed at its earliest start, with the core's 20 µs arming margin as its whole budget.
+  // The gate adds nothing to that: the capture is already off after the first slot.
+  SharedRegisterHw hw;
+  EndCaptureGate gate;
+  const StrobeRun run = run_scheduled_strobe(hw, gate, 433, false);
+  EXPECT_EQ(run.first_slot_steps, 2U) << "the first slot switches the listening receiver's capture off and reads back";
+  EXPECT_EQ(run.later_slot_steps_max, 0U);
+}
+
+TEST(Nrf52840StrobeThroughTheGate, TheMainFrameArmsWithNoGateStepAndTheCaptureFollowsItsEnd) {
+  SharedRegisterHw hw;
+  EndCaptureGate gate;
+  const StrobeRun run = run_scheduled_strobe(hw, gate, 433, false);
+  EXPECT_EQ(run.main_frame_arm_steps, 0U);
+  EXPECT_TRUE(run.first_end_after_main_captured);
+}
+
+TEST(Nrf52840StrobeThroughTheGate, AFirstFrameWithAClearChannelCheckStillGivesTheRegisterBackToTheCapture) {
+  // The one frame that arms the compare: its steps are spent before the strobe (the check runs ahead of the first
+  // slot), and the slots after it, and the main frame, take none.
+  SharedRegisterHw hw;
+  EndCaptureGate gate;
+  const StrobeRun run = run_scheduled_strobe(hw, gate, 433, true);
+  EXPECT_EQ(run.later_slot_steps_max, 0U);
+  EXPECT_EQ(run.main_frame_arm_steps, 0U);
+  EXPECT_TRUE(run.first_end_after_main_captured);
+  EXPECT_FALSE(gate.compare_armed());
+}
+
+TEST(Nrf52840StrobeThroughTheGate, TheCaptureIsOffWhileEverySlotIsArmedAndTheRegisterKeepsNoCompare) {
+  SharedRegisterHw hw;
+  EndCaptureGate gate;
+  run_scheduled_strobe(hw, gate, 8, true);
+  // The run ends with the capture on after the main frame; a new `tx` switches it off again before it arms.
+  gate.disable_capture(hw);
+  gate.cancel_compare();
+  EXPECT_FALSE(hw.ppi_on);
+  EXPECT_FALSE(gate.capture_on());
+}
+
+// === The hardware count of a train's frames (TxTrainCount) ===
+
+TEST(Nrf52840TxTrainCount, EveryFrameOfAStrobeCountedByTheRadioIsNoShortfall) {
+  TxTrainCount train;
+  uint32_t hw_total = 7;  // the counter has counted earlier trains
+  train.begin(hw_total);
+  for (uint32_t frame = 1; frame <= 511; frame++) {
+    train.frame_armed();
+    const uint32_t armed_at_end = train.armed();
+    hw_total++;  // the radio's END of this frame
+    train.frame_ended(hw_total, armed_at_end);
+    EXPECT_EQ(train.shortfall_now(), 0U) << "frame " << frame;
+  }
+  EXPECT_EQ(train.armed(), 511U);
+  EXPECT_EQ(train.hw_ends(), 511U);
+  EXPECT_EQ(train.largest_shortfall(), 0U);
+}
+
+TEST(Nrf52840TxTrainCount, AFrameThatHadNoEndInTheRadioIsAShortfallAndTheLargestIsKeptAcrossTrains) {
+  TxTrainCount train;
+  uint32_t hw_total = 0;
+  train.begin(hw_total);
+  for (uint32_t frame = 1; frame <= 5; frame++) {
+    train.frame_armed();
+    if (frame != 3)
+      hw_total++;  // frame 3's END never came
+    train.frame_ended(hw_total, train.armed());
+  }
+  EXPECT_EQ(train.shortfall_now(), 1U);
+  EXPECT_EQ(train.largest_shortfall(), 1U);
+  EXPECT_EQ(train.armed(), 5U);
+  EXPECT_EQ(train.hw_ends(), 4U);
+  train.begin(hw_total);  // the next train: a clean one
+  train.frame_armed();
+  hw_total++;
+  train.frame_ended(hw_total, train.armed());
+  EXPECT_EQ(train.shortfall_now(), 0U);
+  EXPECT_EQ(train.largest_shortfall(), 1U) << "the largest shortfall of any train stays";
+}
+
+TEST(Nrf52840TxTrainCount, ACounterThatWrapsMidTrainStillCountsTheTrainsEnds) {
+  TxTrainCount train;
+  uint32_t hw_total = 0xFFFFFFFEU;
+  train.begin(hw_total);
+  for (int frame = 0; frame < 4; frame++) {
+    train.frame_armed();
+    hw_total++;
+    train.frame_ended(hw_total, train.armed());
+  }
+  EXPECT_EQ(train.hw_ends(), 4U);
+  EXPECT_EQ(train.shortfall_now(), 0U);
+}
+
 }  // namespace

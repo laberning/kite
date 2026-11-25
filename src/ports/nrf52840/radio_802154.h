@@ -131,6 +131,14 @@ class Radio802154 final : public hal::RadioHal {
   /// `what()`: a bit set of HANDLER_FRAMESTART, HANDLER_END, HANDLER_PHYEND, HANDLER_EDEND and HANDLER_DISABLED. Two
   /// reads of the `t_us` clock per run.
   [[nodiscard]] const core::LongestSpan &longest_handler() const { return longest_handler_; }
+  /// The longest from the last bit of a strobe slot (its `PHYEND` capture) to the arming of the next slot, in µs: the
+  /// time the handler, the core and the arming need between two frames. A slot whose gap is shorter than the radio's
+  /// lead (ramp-up and the core's arming margin, 60 µs) plus the handler's time before the core reads the clock goes
+  /// out late. The span's runs() count the slots armed this way.
+  [[nodiscard]] const core::LongestSpan &turnaround() const { return turnaround_; }
+  /// The frames of the last transmission train (a strobe, or one frame) against the `END` events the radio raised for
+  /// them, counted in hardware independently of the handler, and the largest shortfall seen.
+  [[nodiscard]] const models::nrf52840::TxTrainCount &train() const { return train_; }
 
   static constexpr uintptr_t HANDLER_FRAMESTART = 1U << 0;  ///< The run took a `FRAMESTART`.
   static constexpr uintptr_t HANDLER_END = 1U << 1;         ///< The run took an `END`.
@@ -214,9 +222,12 @@ class Radio802154 final : public hal::RadioHal {
   bool crc_overridden_{false};        ///< The hardware CRC is off for the frame in flight, which carries its own FCS.
   uint32_t hfxo_restarts_{0};         ///< How often poll() had to start the crystal oscillator again.
 #ifdef KITE_DEV
-  uint32_t rx_lost_{0};                ///< Frames reported lost, see rx_lost().
-  uint32_t rx_latency_max_us_{0};      ///< The longest receive-event latency so far, see rx_latency_max_us().
-  core::LongestSpan longest_handler_;  ///< The longest handler run so far, see longest_handler().
+  uint32_t rx_lost_{0};                   ///< Frames reported lost, see rx_lost().
+  uint32_t rx_latency_max_us_{0};         ///< The longest receive-event latency so far, see rx_latency_max_us().
+  core::LongestSpan longest_handler_;     ///< The longest handler run so far, see longest_handler().
+  core::LongestSpan turnaround_;          ///< Slot end to the next slot armed, see turnaround().
+  models::nrf52840::TxTrainCount train_;  ///< Frames armed against hardware `END` counts, see train().
+  bool in_frame_done_{false};             ///< on_transmit_end_() is inside the core's on_tx_frame_done() call.
 #endif
   uint32_t tx_start_us_{0};      ///< When the frame in flight goes on air, on the `t_us` clock; reported in `tx_done`.
   uint32_t tx_txen_us_{0};       ///< When its TXEN is due, on the `t_us` clock.

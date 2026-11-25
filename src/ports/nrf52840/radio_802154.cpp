@@ -116,6 +116,16 @@ void request_disable() {
     RADIO->TASKS_DISABLE = 1;
 }
 
+#ifdef KITE_DEV
+NRF_TIMER_Type *const END_COUNTER = end_counter_timer();  ///< Counts every `END` event of the radio.
+
+/// `END` events counted since start-up, read by capturing the counter into its first channel.
+uint32_t end_counter_total() {
+  END_COUNTER->TASKS_CAPTURE[0] = 1;
+  return END_COUNTER->CC[0];
+}
+#endif
+
 /// Connects @p event to @p task through PPI channel @p channel.
 template<class Event, class Task> void connect(uint32_t channel, const Event &event, const Task &task) {
   NRF_PPI->CH[channel].EEP = reinterpret_cast<uint32_t>(&event);
@@ -199,8 +209,19 @@ void Radio802154::begin() {
   connect(PpiChannel::CCA_ED, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_EDSTART);
   NRF_PPI->CHENCLR = PPI_TX_CHAIN | PPI_CCA_CHAIN;
   EndCaptureHw end_hw;
-  end_gate_.disable_capture(end_hw);
+  end_gate_.reset(end_hw);
   NRF_PPI->CHENSET = PPI_CHANNELS_ALWAYS_ON;
+#ifdef KITE_DEV
+  // The count of the radio's own `END` events: a counter timer, no interrupt, fed by a PPI channel that stays on. It
+  // is never switched, so no transmission path spends a step on it and none can switch it off before a frame's `END`
+  // (the late start in on_disabled_for_transmit_() clears the transmit chain); TxTrainCount takes a train's share.
+  END_COUNTER->MODE = TIMER_MODE_MODE_Counter;
+  END_COUNTER->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
+  END_COUNTER->TASKS_CLEAR = 1;
+  END_COUNTER->TASKS_START = 1;
+  connect(PpiChannel::TX_END_COUNT, RADIO->EVENTS_END, END_COUNTER->TASKS_COUNT);
+  NRF_PPI->CHENSET = 1UL << PpiChannel::TX_END_COUNT;
+#endif
 
   clear_events();
   RADIO->INTENCLR = ~0UL;
@@ -267,7 +288,8 @@ void Radio802154::restore_crc_() {
 void Radio802154::cancel_scheduled_() {
   restore_crc_();
   // The END capture is off before anything can arm a check's compare in the register they share, and the check is
-  // no longer pending once its chain is off.
+  // no longer pending once its chain is off. With the capture off already (a strobe's slots) this takes no hardware
+  // step.
   EndCaptureHw end_hw;
   end_gate_.disable_capture(end_hw);
   NRF_PPI->CHENCLR = PPI_TX_CHAIN | PPI_CCA_CHAIN;
@@ -359,6 +381,12 @@ void Radio802154::take_rssi_if_due_() {
 // === Transmitting ===
 
 void Radio802154::transmit(const hal::TxRequest &request) {
+#ifdef KITE_DEV
+  // A transmission armed from the handler that ended the frame before it continues that train (a strobe's next slot).
+  if (!in_frame_done_)
+    train_.begin(end_counter_total());
+  train_.frame_armed();
+#endif
   // The PHR counts the FCS the radio appends after the payload.
   tx_buffer_[0] = static_cast<uint8_t>(request.len + ieee::FCS_LEN);
   std::memcpy(&tx_buffer_[1], request.psdu, request.len);
@@ -428,13 +456,8 @@ void Radio802154::arm_transmit_(uint32_t txen_us) {
     awaiting_disabled_ = true;
     request_disable();
   }
-  // A receiver that follows the frame is on before the handler can run for the frame's end: its first END is captured
-  // even when the handler is held off. The gate refuses while a check's compare is armed (on_cca_sample_() releases
-  // it), and the frames are then counted lost.
-  if (tx_then_rx_) {
-    EndCaptureHw end_hw;
-    end_gate_.enable_capture(end_hw, clock_.now_us());
-  }
+  // Nothing else is switched here: from the compare write above to this one, a slot armed at its earliest start has as
+  // little as MIN_ARM_US (on_transmit_end_() switches the END capture on once the frame is out).
   NRF_PPI->CHENSET = PPI_TX_CHAIN;
 }
 
@@ -486,6 +509,9 @@ void Radio802154::on_transmit_end_() {
   if (core::is_before(end_us, start_us))
     return;
   NRF_PPI->CHENCLR = PPI_TX_CHAIN;
+#ifdef KITE_DEV
+  const uint32_t armed_at_end = train_.armed();
+#endif
   restore_crc_();  // before the receiver can start again, which takes at least the ramp-up
   if (tx_then_rx_) {
     // The shortcut DISABLED -> RXEN brings the receiver back on the same frequency; it needs the
@@ -495,11 +521,26 @@ void Radio802154::on_transmit_end_() {
     listen_asked_us_ = end_us;  // the receiver comes back from the end of the frame: its RSSI settles from here
     RADIO->PACKETPTR = reinterpret_cast<uint32_t>(rx_buffer_);
     RADIO->SHORTS = RX_SHORTS;
+    // The receiver ramps up after the disable that follows this PHYEND (at least RAMP_UP_US), and a frame needs more
+    // than that to end, so its END is captured. The gate refuses while a check's compare is armed (on_cca_sample_()
+    // releases it), and the frames are then counted lost.
+    EndCaptureHw end_hw;
+    end_gate_.enable_capture(end_hw, clock_.now_us());
   } else {
     mode_ = Mode::IDLE;
   }
   // Last: the core may answer by calling transmit() for the next strobe slot.
+#ifdef KITE_DEV
+  in_frame_done_ = true;
+#endif
   events_->on_tx_frame_done(index_, start_us, end_us);
+#ifdef KITE_DEV
+  in_frame_done_ = false;
+  // After the core has armed the next slot, so these reads are not part of the time between two slots.
+  train_.frame_ended(end_counter_total(), armed_at_end);
+  if (mode_ == Mode::TX)  // the core armed the next slot: how long from this frame's last bit to its arming
+    turnaround_.record(end_us, clock_.now_us(), 0);
+#endif
 }
 
 // === Receiving ===

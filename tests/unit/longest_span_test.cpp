@@ -45,4 +45,20 @@ TEST(LongestSpan, AZeroLengthSpanIsRecordedAsZero) {
   EXPECT_EQ(span.max_us(), 0U);
 }
 
+TEST(LongestSpan, AHandlerFasterThanATickIsStillSeenToHaveRun) {
+  // The probe of a handler that runs in under a microsecond reads 0 us for every run: the span must still say that it
+  // ran, and what ran, or "never ran" and "ran, too fast to measure" look the same in a report.
+  LongestSpan span;
+  EXPECT_EQ(span.runs(), 0U);
+  span.record(500, 500, 0xAB);
+  span.record(900, 900, 0xCD);
+  EXPECT_EQ(span.max_us(), 0U);
+  EXPECT_EQ(span.runs(), 2U);
+  EXPECT_EQ(span.what(), 0xABU) << "the first run names itself when no run is longer";
+  span.record(1000, 1003, 0xEF);
+  EXPECT_EQ(span.max_us(), 3U);
+  EXPECT_EQ(span.what(), 0xEFU);
+  EXPECT_EQ(span.runs(), 3U);
+}
+
 }  // namespace

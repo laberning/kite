@@ -5,6 +5,7 @@
 /// critical section and the reset services.
 /// @ingroup kite_ports
 
+#include "core/critical_meter.h"
 #include "core/longest_span.h"
 #include "hal/platform_hal.h"
 
@@ -66,12 +67,15 @@ class Nrf52840Platform final : public hal::PlatformHal {
   /// The longest critical section so far, in µs, from enter_critical() to its exit_critical(),
   /// outermost sections only (development builds measure it; the budget is 100 µs, ADR 0005). The
   /// two clock reads add about 1 µs to what is measured.
-  [[nodiscard]] uint32_t longest_critical_us() const { return critical_max_us_; }
+  [[nodiscard]] uint32_t longest_critical_us() const { return critical_.max_us(); }
   /// Where the longest section was entered: the return address of the enter_critical() call, which
   /// `addr2line -e firmware.elf` maps to the code that took the section.
-  [[nodiscard]] uint32_t longest_critical_entry() const { return critical_max_entry_; }
+  [[nodiscard]] uint32_t longest_critical_entry() const { return static_cast<uint32_t>(critical_.max_entry()); }
   /// Where the longest section was left, as longest_critical_entry() for the exit_critical() call.
-  [[nodiscard]] uint32_t longest_critical_exit() const { return critical_max_exit_; }
+  [[nodiscard]] uint32_t longest_critical_exit() const { return static_cast<uint32_t>(critical_.max_exit()); }
+  /// Leaves the next outermost critical section out of that measurement: the development report calls it before the
+  /// sections it takes itself, so its own copies and log lines are not what the report names as the longest.
+  void exclude_next_critical_from_measurement() { critical_.exclude_next(); }
   /// The longest run of the TIMER3 handler so far, from its entry to its exit (the timer queue's whole pass, the
   /// callbacks of the due timers included), in µs; `what()` is the alarm callback it ran. Development builds measure
   /// it with two clock reads per run. The handler is never preempted by the RADIO handler (same priority), so the
@@ -83,11 +87,7 @@ class Nrf52840Platform final : public hal::PlatformHal {
   bridle::ResetCause reset_cause_{
       bridle::ResetCause::POWER_ON};  ///< From the core's captured RESETREAS, set by begin().
 #ifdef KITE_DEV
-  uint32_t critical_entry_us_{0};         ///< When the outermost critical section began, on the `t_us` clock.
-  uint32_t critical_max_us_{0};           ///< The longest outermost section so far, in µs.
-  uint32_t critical_entry_pc_{0};         ///< The enter_critical() caller of the outermost section running now.
-  uint32_t critical_max_entry_{0};        ///< The enter_critical() caller of the longest section so far.
-  uint32_t critical_max_exit_{0};         ///< The exit_critical() caller of the longest section so far.
+  core::CriticalMeter critical_;          ///< The longest outermost critical section so far, see longest_critical_us().
   static core::LongestSpan timer3_span_;  ///< The longest TIMER3 handler run, see longest_timer3().
 #endif
 };

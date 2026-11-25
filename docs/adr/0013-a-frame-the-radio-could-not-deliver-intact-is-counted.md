@@ -1,6 +1,6 @@
 # ADR 0013: A frame the radio could not deliver intact is counted
 
-**Status:** Accepted · **Recorded:** 2026-11
+**Status:** Accepted, amended by [ADR 0014](0014-the-end-capture-never-spends-time-between-two-strobe-slots.md) (when the capture is switched) · **Recorded:** 2026-11
 
 ## Context
 

@@ -86,6 +86,9 @@ reset and drag the file onto the drive that appears in Windows Explorer.
 
 ## Firmware on the bench
 
+A change to a port's radio code is not done until C15 and C20 have run on hardware; the simulator and the host
+tests never execute port code ([Testing](testing.md#what-checks-what)).
+
 The boards run the same firmware; only `src/boards/<board>.h` differs. The fourth environment,
 `xiao_nrf52840_sx1262`, adds the SX1262 as radio 1 (below); the plain `xiao_nrf52840` stays single-radio.
 

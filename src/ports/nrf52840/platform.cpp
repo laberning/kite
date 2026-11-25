@@ -137,8 +137,7 @@ uint32_t Nrf52840Platform::enter_critical() {
 #ifdef KITE_DEV
   if (enabled != 0)  // a nested call finds the interrupts already masked and starts no new section
   {
-    critical_entry_us_ = now_us();
-    critical_entry_pc_ = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    critical_.enter(now_us(), reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
   }
 #endif
   return enabled | (basepri << TOKEN_BASEPRI_SHIFT);
@@ -147,12 +146,7 @@ uint32_t Nrf52840Platform::enter_critical() {
 void Nrf52840Platform::exit_critical(uint32_t token) {
 #ifdef KITE_DEV
   if ((token & CORE_IRQ_MASK) != 0) {
-    const auto held_us = static_cast<uint32_t>(now_us() - critical_entry_us_);
-    if (held_us > critical_max_us_) {
-      critical_max_us_ = held_us;
-      critical_max_entry_ = critical_entry_pc_;
-      critical_max_exit_ = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-    }
+    critical_.exit(now_us(), reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
   }
 #endif
   NVIC->ISER[0] = token & CORE_IRQ_MASK;

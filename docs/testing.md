@@ -56,6 +56,18 @@ check's pass criterion; they cover what a check cannot observe.
 | F8 (clear-channel check) | yes | simulated radio tests: the check's settle and ramp inside the start-latency bound |
 | F9 (`then_rx` turnaround) | yes, in the simulator | scenario `gfsk_turnaround`; the SX1262 port's real turnaround is measured on the bench against the profile's bound |
 
+**What the simulator and the host tests cannot see.** `make conformance-sim` runs the checks against Kite's simulated
+radio, which does not run the nRF52840 port's register code, and the host tests run the port's decisions on models of
+its registers, not its timing. A change to a port's radio code is therefore not done until C15 and C20 have run on
+hardware (the Bridle conformance runner against a reference radio, see [On hardware](#on-hardware)). The simulator
+never executes port code, so a regression in a port's arming path passes every host test and the simulator's
+conformance run and shows only on the board: the conformance carrier of C15 and C20 sends 32-byte frames every 1340 µs, which arms every strobe slot at its earliest
+start with the core's 20 µs arming margin as the whole budget, where C5's frames leave about 600 µs, so C15 and C20 are
+the checks that fail first when time is spent between two slots. The host tests count the hardware steps of that path
+(`Nrf52840StrobeThroughTheGate` runs a 433-slot strobe and its main frame), and a development build reports the time it
+takes (`slot gap`, see the development-build fields below); read it after any change to `radio_802154.cpp`'s transmit
+path.
+
 ## Reading `make conformance-sim`
 
 The target builds `kite-sim` ([development.md](development.md#the-simulator)), runs the
@@ -273,15 +285,40 @@ frames' events were set together), and `lost N` the frames the port reported los
 misses frames of a train while `lost` stays 0 and `irq` stays far below the 808 µs between the strobe frames of the io
 wake-up train is not losing them to the interrupt ([Architecture](architecture.md#receiving-back-to-back-frames-on-the-nrf52840)).
 
-Each report is followed by a second log line, because the first fills the 80 characters of a `log` event:
-`timer3 N us, cb N us 0x…, radio N us ev 0x…`. `timer3 N us` is the longest run of the TIMER3 interrupt handler, from
-its entry to its exit, the whole pass of the timer queue with the callbacks of the timers that were due; `cb N us 0x…`
-is the longest single timer callback in it and its address (`addr2line -e firmware.elf` names it). `radio N us ev 0x…`
-is the longest run of the RADIO handler and the events it served in that run, as a bit set: 0x01 `FRAMESTART`, 0x02
-`END`, 0x04 `PHYEND`, 0x08 `EDEND`, 0x10 `DISABLED`. Each measurement is two reads of the `t_us` clock per run, so a
-run reads about 1 µs longer than it is. The two handlers have the same priority and never run inside each other, so a
-span is that handler's own time. These fields are in development builds only: `make release-files` refuses a build
-with `KITE_DEV=1`, and `make unit-test-dev` runs the suite with the timer part compiled in.
+Each report is followed by three more log lines, because the first fills the 80 characters of a `log` event. A span
+reads `longest us/runs`: the longest run in µs and how many runs were measured, so `0 us/0` is code that never ran and
+`0 us/12` is code that ran 12 times in under a microsecond, the resolution of the `t_us` clock.
+
+- `timer3 N us/R, cb N us/R 0x…`: `timer3` is the longest run of the TIMER3 interrupt handler, from its entry to its
+  exit, the whole pass of the timer queue with the callbacks of the timers that were due; `cb` is the longest single
+  timer callback in it and its address (`addr2line -e firmware.elf` names it). The handler runs only when an alarm
+  fires: the timers of a frame's end and sync timeouts, a reading's deadline and the link timers are cancelled in
+  normal operation, so a board that only sends reads `0 us/0`.
+- `radio N us/R ev 0x…, slot gap N us/R`: `radio` is the longest run of the RADIO handler and the events it served in
+  that run, as a bit set: 0x01 `FRAMESTART`, 0x02 `END`, 0x04 `PHYEND`, 0x08 `EDEND`, 0x10 `DISABLED`. `slot gap` is the
+  longest time from the last bit of a strobe slot to the moment the next slot was armed, which is spent by the handler,
+  the core and the port's arming between two frames. The core plans a slot no earlier than its own clock reading plus
+  the radio's lead (the 40 µs ramp-up and the 20 µs the core allows for arming), so a slot whose gap after the frame
+  before it is shorter than that lead plus the handler's time before the core reads the clock goes out late, and its
+  lateness adds up over the train until a slot is skipped. The conformance carrier (32-byte frames every 1340 µs) leaves
+  a gap of 60 µs, exactly the lead, so every one of its slots is late by that handler time; C5's frames leave about
+  600 µs. The gap the port needs is in [Architecture](architecture.md#the-least-gap-between-two-strobe-slots).
+- `tx ends N of M, short now S max L`: the frames of the last transmission train (a strobe or a single frame) against
+  the `END` events the radio itself raised for them, counted by a hardware counter (TIMER4, fed by a PPI channel that is
+  on from start-up) that the handler does not touch. `M` is the frames the port armed, `N` the ends
+  counted, `S` the difference at the last frame's end and `L` the largest difference seen. `N` below `M` at the end of a
+  train means a frame that the core counted as sent did not end in the radio.
+
+The lines are sent only while the host has `log` enabled: the first report 5 s after the host enabled `log`, whatever
+the values are, and then one whenever 5 s have passed and a value has changed. The first report waits because a host
+that enables `log` goes on configuring the radio and drops the events that arrive before its replies. The conformance
+runner leaves `log` off on the reference radio and resets it when it starts, so read the reference's probes after a run
+without resetting it, for longer than the 5 s: `scripts/bench.py listen --port … --no-reset --log --seconds 7`.
+
+Each measurement is two reads of the `t_us` clock per run, so a run reads about 1 µs longer than it is. The two handlers
+have the same priority and never run inside each other, so a span is that handler's own time. These fields are in
+development builds only: `make release-files` refuses a build with `KITE_DEV=1`, and `make unit-test-dev` runs the suite
+with the timer part compiled in.
 
 The probe build carries only the measurement; a release build is flashed again for the
 checks of the release.
@@ -329,7 +366,8 @@ top of the 1 ms of the spec, since the PC can only time the command, not its arr
 `log` event every 5 s (ADR 0005's budget is 100 µs); build it with `KITE_DEV=1 KITE_LOG_LEVEL=2` so the
 value is the shipped code's. Run `scripts/bench.py listen --log` while the
 reference radio sends the strobe to the DUT (`bench.py send --strobe` on the other board), and note the
-largest value in the report.
+largest value in the report. The report's own sections (copying the measurements, sending its log lines) are left out
+of the measurement, so the value names the firmware's sections only.
 
 Open: on the ItsyBitsy nRF52840 board the development build's critical-section report did not appear in four runs on
 the firmware of protocol 0.8, although the image contains the reporter; the cause is not found. The XIAO nRF52840

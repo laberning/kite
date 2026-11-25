@@ -13,6 +13,8 @@
 
 #include "core/critical_section.h"
 #include "core/kite_core.h"
+#include "core/longest_span.h"
+#include "core/report_schedule.h"
 #include "models/nrf52840_802154.h"
 #include "ports/nrf52840/gpio.h"
 #include "ports/nrf52840/platform.h"
@@ -47,8 +49,23 @@ namespace {
 using namespace kite::ports::nrf52840;
 
 #ifdef KITE_DEV
-/// How often a development build reports its longest critical section, in µs (ADR 0005's 100 µs budget).
+/// How often a development build reports its longest critical section, in µs (ADR 0005's 100 µs budget), and how long
+/// after the host enables `log` its first report comes.
 constexpr uint32_t CRITICAL_REPORT_PERIOD_US = 5000000;
+
+/// What the report last said of a span: its longest and whether it had run at all, so that a span that grew, or ran
+/// for the first time (also in under a tick, a longest of 0 µs), is reported once.
+struct SpanReport {
+  uint32_t max_us{0};  ///< The longest span reported, in µs.
+  bool ran{false};     ///< The span had run when it was reported.
+
+  /// What @p span says now.
+  static SpanReport of(const kite::core::LongestSpan &span) { return {span.max_us(), span.runs() != 0}; }
+  /// True when @p span says something other than this report did.
+  [[nodiscard]] bool differs(const kite::core::LongestSpan &span) const {
+    return span.max_us() != max_us || (span.runs() != 0) != ran;
+  }
+};
 #endif
 
 /// Half a period of the LED's blink while no host has sent a command yet, in µs.
@@ -123,22 +140,29 @@ void loop() {
   led.set(host_known || (platform.now_us() / BLINK_HALF_PERIOD_US) % 2 == 0);
 #ifdef KITE_DEV
   // The measurement of ADR 0005: a `log` event (when the host enabled them) names the longest
-  // critical section seen, whenever a period has passed and the value grew.
-  static uint32_t last_report_us = 0;
+  // critical section seen, with the handler spans and the transmit probes in the lines after it.
+  static kite::core::ReportSchedule schedule(CRITICAL_REPORT_PERIOD_US);
   static uint32_t reported_max_us = 0;
   static uint32_t reported_hfxo = 0;
   static uint32_t reported_lost = 0;
   static uint32_t reported_latency_us = 0;
-  static uint32_t reported_timer3_us = 0;
-  static uint32_t reported_callback_us = 0;
-  static uint32_t reported_radio_us = 0;
-  if (platform.now_us() - last_report_us >= CRITICAL_REPORT_PERIOD_US &&
-      (platform.longest_critical_us() != reported_max_us || radio.hfxo_restarts() != reported_hfxo ||
-       radio.rx_lost() != reported_lost || radio.rx_latency_max_us() != reported_latency_us ||
-       Nrf52840Platform::longest_timer3().max_us() != reported_timer3_us ||
-       core.timers().longest_callback().max_us() != reported_callback_us ||
-       radio.longest_handler().max_us() != reported_radio_us)) {
-    last_report_us = platform.now_us();
+  static SpanReport reported_timer3;
+  static SpanReport reported_callback;
+  static SpanReport reported_radio;
+  static SpanReport reported_turnaround;
+  static uint32_t reported_shortfall = 0;
+  // Only while the host takes `log` events, first a period after it enabled them whatever the values are, then on a
+  // change (ReportSchedule): a bench reads the probes after a run by enabling `log` without a reset.
+  const auto changed = [&] {
+    return platform.longest_critical_us() != reported_max_us || radio.hfxo_restarts() != reported_hfxo ||
+           radio.rx_lost() != reported_lost || radio.rx_latency_max_us() != reported_latency_us ||
+           reported_timer3.differs(Nrf52840Platform::longest_timer3()) ||
+           reported_callback.differs(core.timers().longest_callback()) ||
+           reported_radio.differs(radio.longest_handler()) || reported_turnaround.differs(radio.turnaround()) ||
+           radio.train().largest_shortfall() != reported_shortfall;
+  };
+  if (schedule.due(kite::core::Logger::enabled(::bridle::LogLevel::WARN, core.event_mask()), platform.now_us(),
+                   changed)) {
     reported_max_us = platform.longest_critical_us();
     reported_hfxo = radio.hfxo_restarts();
     reported_lost = radio.rx_lost();
@@ -146,32 +170,50 @@ void loop() {
     kite::core::LongestSpan timer3;
     kite::core::LongestSpan callback;
     kite::core::LongestSpan radio_handler;
+    kite::core::LongestSpan turnaround;
+    kite::models::nrf52840::TxTrainCount train;
     {
       // The handlers update a span's length and its `what()` together; copied with them masked, the two match.
+      // The report's own sections are left out of the longest-critical measurement it reports.
+      platform.exclude_next_critical_from_measurement();
       const kite::core::CriticalSection copy(platform);
       timer3 = Nrf52840Platform::longest_timer3();
       callback = core.timers().longest_callback();
       radio_handler = radio.longest_handler();
+      turnaround = radio.turnaround();
+      train = radio.train();
     }
-    reported_timer3_us = timer3.max_us();
-    reported_callback_us = callback.max_us();
-    reported_radio_us = radio_handler.max_us();
+    reported_timer3 = SpanReport::of(timer3);
+    reported_callback = SpanReport::of(callback);
+    reported_radio = SpanReport::of(radio_handler);
+    reported_turnaround = SpanReport::of(turnaround);
+    reported_shortfall = train.largest_shortfall();
     // Formatted before the section: vsnprintf takes about 100 µs, which the section would otherwise
-    // measure as itself and report as the longest one.
+    // measure as itself and report as the longest one. A log event carries 80 characters, so each line is short.
     char text[kite::core::LOG_TEXT_MAX + 1];
     snprintf(text, sizeof(text),
              "critical max %" PRIu32 " us in 0x%" PRIx32 " out 0x%" PRIx32 ", hfxo %" PRIu32 ", irq %" PRIu32
              " us, lost %" PRIu32,
              reported_max_us, platform.longest_critical_entry(), platform.longest_critical_exit(), reported_hfxo,
              reported_latency_us, reported_lost);
-    // The handler spans are a second line: the first fills the 80 characters a `log` event carries.
-    char handlers[kite::core::LOG_TEXT_MAX + 1];
-    snprintf(handlers, sizeof(handlers),
-             "timer3 %" PRIu32 " us, cb %" PRIu32 " us 0x%" PRIxPTR ", radio %" PRIu32 " us ev 0x%" PRIxPTR,
-             timer3.max_us(), callback.max_us(), callback.what(), radio_handler.max_us(), radio_handler.what());
+    // The spans read "longest us/runs": a run count of 0 means the code never ran, not that it was fast.
+    char timers[kite::core::LOG_TEXT_MAX + 1];
+    snprintf(timers, sizeof(timers), "timer3 %" PRIu32 " us/%" PRIu32 ", cb %" PRIu32 " us/%" PRIu32 " 0x%" PRIxPTR,
+             timer3.max_us(), timer3.runs(), callback.max_us(), callback.runs(), callback.what());
+    char radio_line[kite::core::LOG_TEXT_MAX + 1];
+    snprintf(radio_line, sizeof(radio_line),
+             "radio %" PRIu32 " us/%" PRIu32 " ev 0x%" PRIxPTR ", slot gap %" PRIu32 " us/%" PRIu32,
+             radio_handler.max_us(), radio_handler.runs(), radio_handler.what(), turnaround.max_us(),
+             turnaround.runs());
+    char train_line[kite::core::LOG_TEXT_MAX + 1];
+    snprintf(train_line, sizeof(train_line), "tx ends %" PRIu32 " of %" PRIu32 ", short now %" PRIu32 " max %" PRIu32,
+             train.hw_ends(), train.armed(), train.shortfall_now(), train.largest_shortfall());
+    platform.exclude_next_critical_from_measurement();
     kite::core::CriticalSection section(platform);
     core.logger().log(::bridle::LogLevel::WARN, "%s", text);
-    core.logger().log(::bridle::LogLevel::WARN, "%s", handlers);
+    core.logger().log(::bridle::LogLevel::WARN, "%s", timers);
+    core.logger().log(::bridle::LogLevel::WARN, "%s", radio_line);
+    core.logger().log(::bridle::LogLevel::WARN, "%s", train_line);
   }
 #endif
 }

@@ -21,12 +21,13 @@ namespace kite::ports::nrf52840 {
 /// - **UARTE0** is the core's, for `Serial1`: its interrupt handler is defined by the core, so Kite
 ///   never uses UARTE0 and never calls `Serial1.begin()`.
 /// - **UARTE1** is Kite's: the Bridle UART link (`uarte_link.h`).
-/// - **TIMER3** is Kite's: the 1 MHz `t_us` clock; its channels are ClockChannel.
+/// - **TIMER3** is Kite's: the 1 MHz `t_us` clock; its channels are ClockChannel. **TIMER4** is Kite's in a
+///   development build only: the counter of the radio's transmit `END` events (end_counter_timer()).
 /// - **RADIO** is Kite's: the 802.15.4 radio (`radio_802154.h`).
 /// - **SPIM2** is Kite's on a board with an SX1262 (`spim_bus.h`), polled, with no interrupt. The core's
 ///   `SPI` uses SPIM3 and `Wire` TWIM0/1 (which share SPIM0/1's registers); Kite never calls either.
-/// - **PPI channels 0-6** are Kite's, for the radio's timed starts and timestamp captures (PpiChannel);
-///   the core uses none.
+/// - **PPI channels 0-6** (0-7 in a development build) are Kite's, for the radio's timed starts and timestamp captures
+///   (PpiChannel); the core uses none.
 /// - **GPIOTE** is the core's (`attachInterrupt`, which takes the lowest free channel and owns the
 ///   interrupt vector). A board with an SX1262 claims the channel DIO1_GPIOTE_CHANNEL, the highest, by
 ///   configuring it before the core could, and uses its event flag only: no interrupt.
@@ -48,6 +49,10 @@ struct Allocation {
 
 /// The timer behind the `t_us` clock, the alarm and the radio's timed actions.
 inline NRF_TIMER_Type *clock_timer() { return NRF_TIMER3; }
+
+/// Development builds: the timer that counts the radio's `END` events during a transmission (TIMER4 in counter mode;
+/// the Arduino core uses none of TIMER3 and TIMER4).
+inline NRF_TIMER_Type *end_counter_timer() { return NRF_TIMER4; }
 
 /// What each compare/capture channel of the clock timer (`TIMER3`, six channels) is for.
 namespace ClockChannel {
@@ -79,6 +84,8 @@ static constexpr uint32_t CCA_ED = 4;    ///< `TIMER3.COMPARE[TX_START]` -> `RAD
 static constexpr uint32_t DIO1 =
     5;  ///< `GPIOTE.EVENTS_IN[DIO1_GPIOTE_CHANNEL]` -> `TIMER3.CAPTURE[ClockChannel::DIO1]`.
 static constexpr uint32_t RX_END = 6;  ///< `RADIO.END` -> `TIMER3.CAPTURE[ClockChannel::RX_END]`; on while receiving.
+/// `RADIO.END` -> `END_COUNTER.COUNT` (development builds): counts every `END` event of the radio; on from start-up.
+static constexpr uint32_t TX_END_COUNT = 7;
 }  // namespace PpiChannel
 
 }  // namespace kite::ports::nrf52840

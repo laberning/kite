@@ -14,6 +14,7 @@
 #include "core/time.h"
 #include "hal/radio_hal.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -31,6 +32,18 @@ static constexpr uint16_t RAMP_UP_US = 40;
 /// hardware chain, timer compare -> PPI -> TXEN -> fast ramp-up, so software latency does not
 /// enter. What remains is the 1 µs granularity of the 1 MHz timer, under 1 µs of PPI and ramp-up
 /// variation, and margin for both; the bench check C5 confirms it.
+///
+/// It describes a slot that goes out at its planned start. The core arms a slot from the handler of the one before it
+/// and plans it no earlier than its clock reading plus `RAMP_UP_US` and `hal::TX_ARM_MARGIN_US`; the reading comes 2 to
+/// 5 µs after that slot's `PHYEND`, and the compare and PPI chain are armed 8 to 14 µs after the reading, inside the
+/// margin. A slot is therefore on time only when its gap to the slot before it (period minus airtime) is at least
+/// 62 to 65 µs. Below that it starts late by the missing gap, the lateness adds up, and a slot more than half a period
+/// behind is skipped and counted in `strobe_late` (at a gap of 40 µs, one slot in 27 to 31); the jitter above holds
+/// only from that gap on.
+/// \todo The bench measured up to 40 µs from a slot's end to the next slot armed and 6 to 7 skipped of 433 slots at a
+/// gap of 60 µs. That count means the slots fell about 11 µs behind each, not 2 to 5 µs (which would skip 1 to 3), so
+/// the least gap on the bench is nearer 71 µs; the reading delay and the 8 to 14 µs of arming have no direct
+/// measurement.
 static constexpr uint16_t STROBE_JITTER_US = 5;
 
 /// The radio's descriptor: one 802.15.4 radio, channel centres 2405..2480 MHz (spec §1),
@@ -345,6 +358,13 @@ constexpr uint32_t lost_frame_t_us(bool frame_active, uint32_t stamp_us, uint32_
 ///   event is set; a compare that has not fired stays armed and the capture stays off, so frames are counted lost
 ///   and never read against a register that holds a compare.
 ///
+/// **The capture never costs a transmission time.** A strobe slot whose gap is no longer than the radio's lead
+/// (a 32-byte frame every 1340 µs) is armed at its earliest start: from the core's clock reading to the armed
+/// transmitter the handler that ends a slot has the core's 20 µs arming margin, and the last of it, from the TXEN
+/// compare to the chain that starts the transmitter, is as little as MIN_ARM_US. The sequences therefore take no
+/// hardware step when the capture is off already (disable_capture()), and the port switches the capture on only once a
+/// transmission has ended and the receiver follows (not while arming a transmission that asked for `then_rx`).
+///
 /// A frame whose `END` set its flag while the channel was off has no capture of its own. The register then holds the
 /// compare value, an older capture or the marker, and the frame guard must not read it: capture_valid() is false
 /// while the channel is off, and for a value equal to the marker, which no `END` since enable_capture() has written.
@@ -387,11 +407,19 @@ class EndCaptureGate {
     return true;
   }
 
-  /// Switches the END capture off, and waits until the switch has taken effect.
+  /// Switches the END capture off, and waits until the switch has taken effect. Does nothing when the capture is off
+  /// already: a strobe's slots are sent with it off, and the PPI write and its read-back are then not spent in the
+  /// arming margin of the next slot (see the class text).
   template<class Hw> void disable_capture(Hw &hw) {
-    hw.end_capture_ppi(false);
-    hw.settle();
-    capture_on_ = false;
+    if (!capture_on_)
+      return;
+    switch_off_(hw);
+  }
+
+  /// The state at start-up, which nothing is known of: the channel off and read back, no compare armed.
+  template<class Hw> void reset(Hw &hw) {
+    compare_armed_ = false;
+    switch_off_(hw);
   }
 
   /// True while the register is armed as the check's compare.
@@ -405,9 +433,70 @@ class EndCaptureGate {
   [[nodiscard]] bool capture_valid(uint32_t register_us) const { return capture_on_ && register_us != marker_us_; }
 
  private:
+  /// The PPI write and its read-back, unconditionally.
+  template<class Hw> void switch_off_(Hw &hw) {
+    hw.end_capture_ppi(false);
+    hw.settle();
+    capture_on_ = false;
+  }
+
   bool compare_armed_{false};  ///< The register holds a clear-channel check's compare that has not fired.
   bool capture_on_{false};     ///< The PPI channel of the END capture is on.
   uint32_t marker_us_{0};      ///< What enable_capture() wrote: the register holds it until an `END` is captured.
+};
+
+// === Frames of a transmission train, counted by the radio itself ===
+
+/// Compares the frames a train asked the radio to send with the `END` events the radio raised for them, which a
+/// hardware counter keeps independently of the handler. A strobe's frames are armed one by one, and the core counts a
+/// frame sent when its `PHYEND` is handled; a counter that the handler does not touch shows whether every frame the
+/// port armed really ended. A development build reports it (`tx ends N of M`).
+///
+/// A train starts with a transmission that is not armed from the end of the frame before it. At each `PHYEND` the
+/// frame that ended has had its `END` (a transmission's `END` comes about a symbol before its `PHYEND`), so the
+/// hardware has counted as many ends as frames were armed; fewer is a shortfall.
+///
+/// The counter counts every `END` of the radio, received frames included, and is never switched. Between a train's
+/// begin() and its last frame_ended() the radio only transmits: a strobe's slots ask for no receiver, a clear-channel
+/// check starts none that could end a frame, and the receiver of a `then_rx` main frame starts after the `PHYEND` its
+/// frame_ended() is read at. A frame being received when the train is armed is abandoned by the disable that arms it,
+/// a few µs after begin(); an `END` that lands in between counts one end too many and can hide one missing.
+class TxTrainCount {
+ public:
+  /// A new train starts; @p hw_ends_total is the hardware counter now.
+  void begin(uint32_t hw_ends_total) {
+    armed_ = 0;
+    hw_at_begin_ = hw_ends_total;
+    hw_ends_ = 0;
+    ended_armed_ = 0;
+  }
+
+  /// A frame of the train was armed.
+  void frame_armed() { armed_++; }
+
+  /// A frame's `PHYEND` was handled. @p hw_ends_total is the hardware counter now, read before the next frame can end;
+  /// @p armed_at_end is armed() as it was when this frame ended, before the handler armed the next one.
+  void frame_ended(uint32_t hw_ends_total, uint32_t armed_at_end) {
+    hw_ends_ = hw_ends_total - hw_at_begin_;
+    ended_armed_ = armed_at_end;
+    largest_shortfall_ = std::max(largest_shortfall_, shortfall_now());
+  }
+
+  /// Frames armed since the train began.
+  [[nodiscard]] uint32_t armed() const { return armed_; }
+  /// `END` events the hardware counted for the train, as of the last frame_ended().
+  [[nodiscard]] uint32_t hw_ends() const { return hw_ends_; }
+  /// How many of the frames armed when the last frame ended the hardware has not counted an `END` for.
+  [[nodiscard]] uint32_t shortfall_now() const { return ended_armed_ > hw_ends_ ? ended_armed_ - hw_ends_ : 0; }
+  /// The largest shortfall any frame_ended() saw, across trains.
+  [[nodiscard]] uint32_t largest_shortfall() const { return largest_shortfall_; }
+
+ private:
+  uint32_t armed_{0};              ///< Frames armed in this train.
+  uint32_t hw_at_begin_{0};        ///< The hardware counter when the train began.
+  uint32_t hw_ends_{0};            ///< Ends counted in this train as of the last frame_ended().
+  uint32_t ended_armed_{0};        ///< Frames armed when the last frame_ended() frame ended.
+  uint32_t largest_shortfall_{0};  ///< The largest shortfall seen, across trains.
 };
 
 // === RSSI ===
