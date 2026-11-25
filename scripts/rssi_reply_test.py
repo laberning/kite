@@ -410,10 +410,10 @@ class RoomDriver(conformance.RefRadioAirDriver):
     board can follow the last one), on a fake clock and without a board: time moves only through sleep_us(), and a
     shot is over, and gone from the driver's list, once its end has passed."""
 
-    def __init__(self):  # no Peer: nothing is sent to a board
+    def __init__(self):
+        super().__init__(None, path_loss_db=35)  # no Peer: nothing is sent to a board; the real state, as configure() leaves it
         self.t_us = 1_000_000.0
-        self._pending, self._inflight, self.sent = [], None, []
-        self.tx_power_range, self.path_loss_db, self.power_overshoot_db = (-40, 8), 35, 0
+        self.sent = []
 
     def now_us(self):
         return self.t_us
@@ -544,14 +544,19 @@ class CarrierOnReferenceBoard(unittest.TestCase):
             carrier = rssi_reply.Carrier(None, driver=driver)
         return peer, radio, carrier, ref
 
-    def test_the_drivers_own_lead_is_too_short_for_the_power_steps_over_a_slow_link(self):
-        """Reproduces the bench refusal: the board gets the `tx` after the train's first frame was already due."""
+    def test_the_drivers_own_lead_puts_the_carrier_on_the_air_over_a_slow_link(self):
+        """The driver as the runner builds it, with none of this script's lead or preset power: it takes its power
+        steps before it computes the start, so the board gets the `tx` ahead of the train's first frame."""
         peer, radio, carrier, ref = self._bench(pumped=True, lead_us=None)
-        with self.assertRaises(conformance.AirLimit) as refused:
-            carrier.driver.carrier(2_450_000_000, carrier.level_dbm, rssi_reply.CARRIER_MS * 1000)
-        self.assertIn("param_range 8", str(refused.exception))
-        self.assertIn("t_main_us", rssi_reply.explain(str(refused.exception)), "the refused field is named")
-        self.assertTrue(ref.refused)
+        end_us = carrier.driver.carrier(2_450_000_000, carrier.level_dbm, rssi_reply.CARRIER_MS * 1000)
+        carrier.driver.sleep_us(end_us - carrier.driver.now_us())  # the train runs out and the board reports it
+        self.assertEqual(ref.refused, [])
+        self.assertTrue(ref.done_at or ref.ambient, "the board took the `tx`")
+
+    def test_a_refused_tx_names_its_field(self):
+        text = rssi_reply.explain("the reference radio refused a tx: param_range 8")
+        self.assertIn("`t_main_us`", text)
+        self.assertEqual(rssi_reply.explain("another limit"), "another limit")
 
     def test_the_carriers_lead_and_preset_power_keep_the_tx_ahead_of_its_first_frame(self):
         peer, radio, carrier, ref = self._bench(pumped=True)
@@ -609,13 +614,13 @@ class CarrierOnReferenceBoard(unittest.TestCase):
             carrier.stop()
         self.assertEqual(len(carrier.driver.sent), 5)
 
-    def test_without_the_wait_the_driver_refuses_the_second_carrier(self):
+    def test_the_driver_places_a_second_carrier_after_the_first_one_ends(self):
         driver = RoomDriver()
         level = rssi_reply.Carrier(None, driver=RoomDriver()).level_dbm
-        driver.carrier(2_450_000_000, level, rssi_reply.CARRIER_MS * 1000)
+        first_end = driver.carrier(2_450_000_000, level, rssi_reply.CARRIER_MS * 1000)
         driver.sleep_us(50_000)  # the first carrier is still on the air
-        with self.assertRaises(conformance.AirLimit):
-            driver.carrier(2_475_000_000, level, rssi_reply.CARRIER_MS * 1000)
+        driver.carrier(2_475_000_000, level, rssi_reply.CARRIER_MS * 1000)  # no AirLimit: it waits for the first
+        self.assertGreaterEqual(driver.sent[1].first_us, first_end + driver.SEQUENTIAL_SPACING_US)
 
     def test_the_next_carrier_starts_after_the_last_ended_and_the_spacing(self):
         carrier = rssi_reply.Carrier(None, driver=RoomDriver())

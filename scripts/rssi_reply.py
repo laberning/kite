@@ -85,10 +85,9 @@ CARRIER_ABOVE_DB = 20  # the carrier's level at the board, above the threshold o
 # 60 µs gap every 1.3 ms, and fading moves it by a few dB between rounds); twice a 3 dB swing keeps those out, so a
 # reading that far down did not see the carrier the way a settled receiver does.
 SETTLED_MARGIN_DB = 6
-# The reference board's lead for a carrier, in µs. The driver's own 30 ms covers one command's round trip; before the
-# train it also sets the board's TX power (a command per step it has to try) and the SFD, and over USB under WSL each
-# of those takes tens of ms, so the board got the `tx` when the train's first frame was already due and refused it
-# (`param_range` on `t_main_us`). A lead of 150 ms is far inside the 1.1 s a `tx` may be scheduled ahead.
+# The reference board's lead for a carrier, in µs. The driver takes its power and SFD steps before it computes the start,
+# so its own 30 ms lead covers only the `tx` itself and is enough; the script keeps a wider one, well inside the 1.1 s a
+# `tx` may be scheduled ahead, as margin for the tens of ms a command takes over USB under WSL.
 CARRIER_LEAD_US = 150_000
 ON_AIR_SETTLE_US = 10_000  # after a carrier's end: for the board's `tx_done` to reach the driver and correct its clock
 CARRIER_MS = 120  # how long a reference board's carrier lasts: longer than the command that follows it, no longer
@@ -347,9 +346,9 @@ class Carrier:
     """A carrier on a frequency, from a reference board or from `--ref-cmd`.
 
     A reference board's carrier is a train of frames that ends by itself after CARRIER_MS, and the board takes one
-    transmission at a time: the next carrier may start only SEQUENTIAL_SPACING_US after the end of the last (the
-    driver refuses a closer one). start() therefore waits for the previous carrier to be over, which is also what
-    keeps a later round from hearing the earlier one."""
+    transmission at a time: the driver places a carrier asked for while another is on the air after that one's end.
+    start() waits for the previous carrier to be over, SEQUENTIAL_SPACING_US after its end, before it asks for the
+    next, so that a later round does not hear the earlier one."""
 
     def __init__(self, args, driver=None):
         self.hook = self.driver = None
@@ -364,7 +363,7 @@ class Carrier:
         self.level_dbm = self.threshold_dbm + CARRIER_ABOVE_DB
         if self.driver is not None:
             self.driver.min_lead_us = CARRIER_LEAD_US
-            self.driver._ensure_power(self.level_dbm)  # now, so that no power step is tried on the way to a carrier
+            self.driver._ensure_power(self.level_dbm)  # now, so that no power step is left for the way to a carrier
 
     def start(self, freq_hz: int) -> None:
         """A carrier on `freq_hz`, on the air when this returns."""
