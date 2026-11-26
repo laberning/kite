@@ -4,6 +4,8 @@
 
 #include "ports/nrf52840/spim_bus.h"
 
+#include "core/bounded_wait.h"
+#include "models/nrf52840_spim.h"
 #include "ports/nrf52840/peripherals.h"
 
 #include <cstring>
@@ -24,6 +26,12 @@ constexpr size_t MAX_FRAME = 160;
 constexpr uint32_t PSEL_DISCONNECTED = 0xFFFFFFFFUL;
 /// Frequency selection of SPIM: 8 MHz (the chip allows 16; 8 keeps the wires forgiving).
 constexpr uint32_t SPIM_FREQUENCY = SPIM_FREQUENCY_FREQUENCY_M8;
+/// The `SCK` rate SPIM_FREQUENCY selects, in Hz: what the bound of the wait for `END` is derived from.
+constexpr uint32_t SPIM_CLOCK_HZ = 8000000;
+/// The longest the wait for `END` lasts, in µs: the transfer time of the longest frame (MAX_FRAME bytes) at
+/// SPIM_CLOCK_HZ (160 µs) and a margin for the start and for interrupts (see models::nrf52840::spim_wait_limit_us()),
+/// 1160 µs in all. A SPIM that has not ended by then is stuck and the transfer fails.
+constexpr uint32_t SPIM_END_LIMIT_US = models::nrf52840::spim_wait_limit_us(MAX_FRAME, SPIM_CLOCK_HZ);
 /// How long after NSS is released the chip may still show the old BUSY level, in µs: the datasheet's
 /// 600 ns, rounded up to what `delayMicroseconds()` can do.
 constexpr uint32_t BUSY_RISE_US = 2;
@@ -85,12 +93,7 @@ void SpimBus::begin() {
 }
 
 bool SpimBus::wait_busy_(bool level) const {
-  const uint32_t start = micros();
-  while (read(pins_.busy) != level) {
-    if (micros() - start >= BUSY_TIMEOUT_US)
-      return false;
-  }
-  return true;
+  return core::wait_for([this, level] { return read(pins_.busy) == level; }, BUSY_TIMEOUT_US, [] { return micros(); });
 }
 
 bool SpimBus::transfer(const uint8_t *tx, uint8_t *rx, size_t len) {
@@ -105,7 +108,16 @@ bool SpimBus::transfer(const uint8_t *tx, uint8_t *rx, size_t len) {
   s->RXD.MAXCNT = len;
   s->EVENTS_END = 0;
   s->TASKS_START = 1;
-  while (s->EVENTS_END == 0) {
+  const bool ended = core::wait_for([s] { return s->EVENTS_END != 0; }, SPIM_END_LIMIT_US, [] { return micros(); });
+  if (!ended) {
+    // A stuck SPIM must not hold the main loop for ever: stop it, give the chip its select back and fail the transfer,
+    // which the port reports as a radio fault. The wait for the stop is bounded the same way; its result is not
+    // needed, since the port stops using the chip after a fault.
+    s->EVENTS_STOPPED = 0;
+    s->TASKS_STOP = 1;
+    core::wait_for([s] { return s->EVENTS_STOPPED != 0; }, SPIM_END_LIMIT_US, [] { return micros(); });
+    write(pins_.nss, true);
+    return false;
   }
   write(pins_.nss, true);
   if (rx != nullptr)

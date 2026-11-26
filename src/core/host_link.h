@@ -40,7 +40,8 @@ class CommandHandler {
 ///
 /// **Link selection** (spec §2.1): after a reset the first link on which a *valid* command arrives is the host
 /// link. A command on the other link is answered there with `error(link_in_use)`, and no events go there. An
-/// invalid frame (bad COBS, CRC or length) is dropped, counted in `Stats::link_err`, and selects no link.
+/// invalid frame (bad COBS, CRC or length) is dropped, counted in `Stats::link_err`, and selects no link. A link that
+/// reports input it lost (hal::LinkHal::take_rx_lost()) adds one to `Stats::link_err` for each report.
 ///
 /// **Release, expiry and takeover** (spec §2.1). When the host closes the port of the host link
 /// (hal::LinkHal::take_closed(), a USB port) the claim is released at once and the radios go idle. Any host
@@ -140,11 +141,14 @@ class HostLinks {
   bool refuse_(size_t index);
   /// Releases the host link @p index whose host closed it: the radios idle, the claim free for a `hello`.
   void release_(size_t index, CommandHandler &handler);
+  /// Takes what each link reports besides bytes: a host that closed its port (the host link is released) and input
+  /// the link lost (counted in `Stats::link_err`).
+  void take_link_events_(CommandHandler &handler);
   /// Notes the silence of the host link: sets @ref expired_ once it lasts CLAIM_EXPIRY_MS.
   void check_expiry_();
 
   EventQueue &queue_;                      ///< Where events come from and replies wait.
-  Stats &stats_;                           ///< Counts invalid frames.
+  Stats &stats_;                           ///< Counts invalid frames and lost input.
   hal::PlatformHal &platform_;             ///< For the critical sections.
   Port ports_[MAX_LINKS];                  ///< The added links.
   size_t port_count_{0};                   ///< Links added.

@@ -158,17 +158,6 @@ constexpr RssiStep rssi_step(uint32_t asked_us, uint32_t now_us, bool listening)
   return elapsed_us >= RSSI_LISTEN_US + RSSI_SETTLE_US ? RssiStep::SAMPLE : RssiStep::WAIT;
 }
 
-/// Waits until @p done() holds or @p limit_us have passed on the clock @p now_us(), polling both: the wait of a
-/// `get_rssi` for its sample. The span is measured as an elapsed time, so it is right across the wrap of the `t_us`
-/// clock; it is a template so that the host tests can run it on a fake register and clock.
-/// @return whether @p done() holds at the end.
-template<class Done, class Now> bool wait_for(Done done, uint32_t limit_us, Now now_us) {
-  const uint32_t started_us = now_us();
-  while (!done() && core::elapsed_us(started_us, now_us()) < limit_us) {
-  }
-  return done();
-}
-
 /// How long the receiver must have been listening before the end of a frame's SFD to synchronise on
 /// the frame, in µs. The preamble (4 octets, 128 µs) and the SFD (32 µs) take 160 µs on the air; a
 /// receiver that tunes in part-way through the preamble may still lock. Hardware observation, nRF52840

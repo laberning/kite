@@ -5,6 +5,7 @@
 
 #include "models/nrf52840_802154.h"
 
+#include "core/bounded_wait.h"
 #include "core/profile_802154.h"
 
 #include <gtest/gtest.h>
@@ -226,7 +227,7 @@ TEST(Nrf52840Model, TheWaitForTheReceiverEndsWhenItListensAlsoAcrossTheClockWrap
   const auto now = [&clock] { return clock++; };
   int looks = 0;
   const auto listening = [&looks] { return ++looks > 40; };  // the receiver is up 40 looks, so past the wrap
-  EXPECT_TRUE(wait_for(listening, RSSI_READY_WAIT_US, now));
+  EXPECT_TRUE(kite::core::wait_for(listening, RSSI_READY_WAIT_US, now));
 }
 
 TEST(Nrf52840Model, TheWaitForTheReceiverGivesUpAfterItsLimitAlsoAcrossTheClockWrap) {
@@ -238,7 +239,7 @@ TEST(Nrf52840Model, TheWaitForTheReceiverGivesUpAfterItsLimitAlsoAcrossTheClockW
     looks++;
     return false;
   };
-  EXPECT_FALSE(wait_for(never, RSSI_READY_WAIT_US, now));
+  EXPECT_FALSE(kite::core::wait_for(never, RSSI_READY_WAIT_US, now));
   EXPECT_LT(looks, 3 * RSSI_READY_WAIT_US) << "a wait that straddles the wrap ends at its limit, not half a wrap later";
   EXPECT_GE(clock - started, RSSI_READY_WAIT_US) << "and not before it: the wrap does not cut the wait short";
 }

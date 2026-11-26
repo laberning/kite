@@ -21,13 +21,20 @@ namespace kite::ports::nrf52840 {
 /// - **UARTE0** is the core's, for `Serial1`: its interrupt handler is defined by the core, so Kite
 ///   never uses UARTE0 and never calls `Serial1.begin()`.
 /// - **UARTE1** is Kite's: the Bridle UART link (`uarte_link.h`).
+/// - **TIMER1** is Kite's: a counter of the UARTE1's received bytes (rx_counter_timer()). Neither TIMER0 nor TIMER1 has
+///   a user in the core and its libraries (`cores/nRF5`, `libraries/`): the only references to a TIMER are TIMER2's
+///   bootloader-version register in `wiring.c` and the unused `NRFX_TIMER*_ENABLED 0` / `NRFX_TIMERS_USED 0` in
+///   `nrfx_config.h` and `nrfx_glue.h`; `Tone`, `Servo` and `HardwarePWM` use the PWM peripherals, the tick is RTC1,
+///   and TinyUSB uses no timer. TIMER0 is the radio timer of the SoftDevice (never enabled here) and stays untouched;
+///   Kite takes TIMER1, which no SoftDevice uses.
 /// - **TIMER3** is Kite's: the 1 MHz `t_us` clock; its channels are ClockChannel. **TIMER4** is Kite's in a
 ///   development build only: the counter of the radio's transmit `END` events (end_counter_timer()).
 /// - **RADIO** is Kite's: the 802.15.4 radio (`radio_802154.h`).
 /// - **SPIM2** is Kite's on a board with an SX1262 (`spim_bus.h`), polled, with no interrupt. The core's
 ///   `SPI` uses SPIM3 and `Wire` TWIM0/1 (which share SPIM0/1's registers); Kite never calls either.
 /// - **PPI channels 0-6** (0-7 in a development build) are Kite's, for the radio's timed starts and timestamp captures
-///   (PpiChannel); the core uses none.
+///   (PpiChannel); **8 and 9** count the UARTE1's received bytes and time-stamp the end of its buffers. The core uses
+///   none.
 /// - **GPIOTE** is the core's (`attachInterrupt`, which takes the lowest free channel and owns the
 ///   interrupt vector). A board with an SX1262 claims the channel DIO1_GPIOTE_CHANNEL, the highest, by
 ///   configuring it before the core could, and uses its event flag only: no interrupt.
@@ -53,6 +60,16 @@ inline NRF_TIMER_Type *clock_timer() { return NRF_TIMER3; }
 /// Development builds: the timer that counts the radio's `END` events during a transmission (TIMER4 in counter mode;
 /// the Arduino core uses none of TIMER3 and TIMER4).
 inline NRF_TIMER_Type *end_counter_timer() { return NRF_TIMER4; }
+
+/// The timer that counts the bytes the UARTE1 receives (TIMER1 in counter mode, fed by PpiChannel::RXDRDY_COUNT); see
+/// UarteLink for how the count is used.
+inline NRF_TIMER_Type *rx_counter_timer() { return NRF_TIMER1; }
+
+/// The capture/compare channels of the receive counter (`TIMER1`).
+namespace RxCounterChannel {
+static constexpr uint32_t READ = 0;  ///< Software capture: the main loop latches the count here and reads it back.
+static constexpr uint32_t BUFFER_END = 1;  ///< Capture on the UARTE's `ENDRX`: the count at the end of a buffer.
+}  // namespace RxCounterChannel
 
 /// What each compare/capture channel of the clock timer (`TIMER3`, six channels) is for.
 namespace ClockChannel {
@@ -86,6 +103,16 @@ static constexpr uint32_t DIO1 =
 static constexpr uint32_t RX_END = 6;  ///< `RADIO.END` -> `TIMER3.CAPTURE[ClockChannel::RX_END]`; on while receiving.
 /// `RADIO.END` -> `END_COUNTER.COUNT` (development builds): counts every `END` event of the radio; on from start-up.
 static constexpr uint32_t TX_END_COUNT = 7;
+static constexpr uint32_t RXDRDY_COUNT =
+    8;  ///< `UARTE1.RXDRDY` -> `TIMER1.COUNT`; always on: counts every received byte.
+static constexpr uint32_t RX_BUFFER_END =
+    9;  ///< `UARTE1.ENDRX` -> `TIMER1.CAPTURE[RxCounterChannel::BUFFER_END]`; always on.
 }  // namespace PpiChannel
+
+/// Connects @p event to @p task through PPI channel @p channel; the channel is enabled separately (`NRF_PPI->CHENSET`).
+template<class Event, class Task> void ppi_connect(uint32_t channel, const Event &event, const Task &task) {
+  NRF_PPI->CH[channel].EEP = reinterpret_cast<uint32_t>(&event);
+  NRF_PPI->CH[channel].TEP = reinterpret_cast<uint32_t>(&task);
+}
 
 }  // namespace kite::ports::nrf52840

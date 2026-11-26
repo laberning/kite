@@ -1,14 +1,14 @@
 #pragma once
 
 /// @file uarte_link.h
-/// @brief The Bridle UART binding (spec §2.1) on UARTE1: EasyDMA reception into two alternating
-/// buffers with a flush when the line goes quiet, DMA transmission, no flow control.
+/// @brief The Bridle UART binding (spec §2.1) on UARTE1: EasyDMA reception into two alternating buffers that is never
+/// stopped and hands partial buffers over by a hardware byte count, DMA transmission, no flow control.
 /// @ingroup kite_ports
 
-#include "core/byte_ring.h"
 #include "core/uart_timing.h"
 #include "hal/link_hal.h"
 #include "hal/platform_hal.h"
+#include "models/nrf52840_uarte_rx.h"
 #include "ports/nrf52840/gpio.h"
 
 #include <cstddef>
@@ -20,23 +20,38 @@ namespace kite::ports::nrf52840 {
 /// (`KITE_UART_BAUD`).
 ///
 /// The Adafruit core's `Serial1` is not used: it takes an interrupt per byte and its ring buffer is
-/// not sized for 100 bytes per millisecond. This class never lets the CPU see a byte on the way in.
+/// not sized for 100 bytes per millisecond. This class never lets the CPU see a byte on the way in, and never
+/// stops the receiver: a byte the host sends is received whenever it comes.
 ///
-/// **Reception.** EasyDMA fills one of two RX_CHUNK-byte buffers while the other waits to be
-/// copied. The shortcut `ENDRX -> STARTRX` makes the receiver continue into the next buffer with no
-/// gap; the handler points `RXD.PTR` at the free buffer when `RXSTARTED` says the current one began,
-/// and copies a buffer into the ring when `ENDRX` says it is full. A buffer fills in
-/// `RX_CHUNK * 10 µs` = 640 µs at 1 Mbaud, which is how late the handler may be (a lower rate gives more time).
+/// **Reception.** EasyDMA fills one of two UARTE_RX_CHUNK-byte buffers while the other waits its turn. The shortcut
+/// `ENDRX -> STARTRX` makes the receiver continue into the next buffer with no gap; the handler points `RXD.PTR` at the
+/// free buffer when `RXSTARTED` says the current one began, and hands the rest of a buffer to the ring when `ENDRX`
+/// says it is full. A buffer fills in `UARTE_RX_CHUNK` character times (640 µs at 1 Mbaud), which is how late the
+/// handler may be (a lower rate gives more time). The handler runs at level 3, so a critical section (ADR 0005)
+/// delays it, which the buffer time covers: the longest measured delay is 78 µs.
 ///
-/// **Flush.** DMA hands a buffer over only when it is full, so the tail of a command would wait
-/// for the next 64 bytes. read() therefore watches `RXDRDY` (a byte arrived): when bytes have
-/// arrived and none for FLUSH_IDLE_US, it stops the receiver (`STOPRX`), which writes the partial
-/// buffer out and raises `RXTO` and `ENDRX`. The two events are handled in whichever order they come
-/// (and the `ENDRX` may be absent when nothing was pending): `RXTO` restarts the receiver in the
-/// other buffer, `ENDRX` copies the bytes of the buffer the flush began in. The few microseconds
-/// between the stop and the restart are the only time the receiver is off, and a byte that begins then
-/// is lost; the frame it belongs to fails its CRC and is counted as a link error (spec §2.2), and the
-/// line is idle at that point by construction, so only a command that starts exactly then is at risk.
+/// **Handing over a partial buffer.** A frame is shorter than a buffer, so read() does not wait for a buffer to fill. A
+/// hardware counter (`TIMER1` in counter mode, fed through PPI by `RXDRDY`, which fires for every received byte) says
+/// how many bytes have arrived; `PPI` also captures it at `ENDRX`, so the count at the start of every buffer is known
+/// exactly. read() samples the count, and the bytes of the filling buffer that the count says were received a full
+/// character time ago are in RAM (`RXDRDY` can precede the write to RAM by that long) and are pushed to the ring from
+/// where they lie. The receiver is not stopped and its buffer pointer is not touched, so a byte that arrives while this
+/// happens, at any instant, is received like any other. The model and the rules are in models::nrf52840::UarteRxStream
+/// and models::nrf52840::RxdrdySettle; read() masks the UARTE1 interrupt around the hand-over, so it and the handler
+/// never push at once. A byte reaches the host's parser one to two sampling intervals plus a character time after its
+/// last bit, so a command is handled about 20 to 100 µs after its last byte at the main loop's usual pace.
+///
+/// **After an overrun the buffer is held.** The count of an overrun's lost byte runs ahead of the buffer, so the
+/// partial hand-over stops until the filling buffer is full (UARTE_RX_CHUNK bytes): the commands in that buffer wait
+/// for more input from the host. On a line that goes quiet they wait until it sends more or resets the co-processor,
+/// one of which a host does after a missing reply (spec §7): a reset pulse restarts the firmware and clears the hold;
+/// a host without a reset line repeats `hello` until it is answered, which fills the buffer. The hold is the price of
+/// never reading a byte the hardware did not write (ADR 0015).
+///
+/// **Losses are counted.** A byte the receiver could not keep is never silent: the ring's overflow, the bytes the
+/// counter saw that never reached a buffer (the receiver overran) and the UARTE's `ERRORSRC` flags (overrun, framing,
+/// break) are counted (rx_lost(), rx_errors()), and take_rx_lost() reports them to HostLinks as a link error
+/// (`stats.link_err`), so a frame merged or truncated by a lost byte shows up even when its CRC happens to pass.
 ///
 /// **Baud rate.** The spec's default is 1 Mbaud. Any build (`make upload KITE_UART_BAUD=…`) may name
 /// another rate the UARTE offers, for a host or a bench adapter that cannot run 1 Mbaud; the host must
@@ -64,23 +79,11 @@ class UarteLink final : public hal::LinkHal {
 #else
   static constexpr uint32_t BAUD = 1000000;
 #endif
-  /// Bytes in one EasyDMA receive buffer.
-  static constexpr size_t RX_CHUNK = 64;
-  /// Bytes the receive ring holds between the handler and read(): eight chunks, 5 ms of full-rate input.
-  static constexpr size_t RX_RING = 512;
   /// Bytes one write() can take; the longest wire frame (`codec::MAX_WIRE`) fits.
   static constexpr size_t TX_CAPACITY = 160;
-  /// How long the line must be quiet, in µs, before read() flushes a partial buffer: 30 byte times (300 µs
-  /// at 1 Mbaud). It scales with the rate so a slow adapter's pause inside a frame does not flush it.
-  static constexpr uint32_t FLUSH_IDLE_US = 30U * 10U * 1000000U / BAUD;
-
   /// How long tx_idle() waits after `ENDTX` for the last byte's stop bit to leave, in µs: one 8N1 character at BAUD
   /// (10 µs at 1 Mbaud, 87 µs at 115200). The `CONFIG` register written by begin() sets that frame format.
   static constexpr uint32_t TX_CHAR_US = core::uart_char_time_us(BAUD, core::UART_8N1);
-
-  /// How long a flush may take before read() starts the receiver again by force, in µs. A flush
-  /// ends within a byte time; this only guards against a receiver that stopped for another reason.
-  static constexpr uint32_t STOP_TIMEOUT_US = 2000;
 
   /// A link on @p rx_pin and @p tx_pin (nRF pin numbers) that reads time from @p clock. Touches no
   /// hardware until begin().
@@ -94,9 +97,25 @@ class UarteLink final : public hal::LinkHal {
   size_t read(uint8_t *buffer, size_t capacity) override;
   size_t write(const uint8_t *data, size_t length) override;
   [[nodiscard]] bool tx_idle() const override;
+  uint32_t take_rx_lost() override;
 
-  /// Bytes the receive ring had to discard because read() was not called often enough.
-  [[nodiscard]] uint32_t overruns() const { return ring_.dropped(); }
+  /// Bytes the receiver could not keep since begin(): ring overflow and bytes the UARTE counted but never stored.
+  [[nodiscard]] uint32_t rx_lost() const { return rx_.lost(); }
+
+  /// Of rx_lost(), the bytes the UARTE counted and never stored: every byte an overrun cost. Unlike the flag counts of
+  /// rx_errors() this is a count of the loss itself, not of the passes that saw a flag. The bytes of the buffer being
+  /// filled show when it is full.
+  [[nodiscard]] uint32_t rx_overrun_bytes() const { return rx_.overrun_lost(); }
+
+  /// How many times the UARTE flagged an overrun, a framing error or a break in `ERRORSRC` since begin(). A flag is
+  /// read at the pace of read(), so several errors between two reads count once: a lower bound.
+  struct RxErrors {
+    uint32_t overrun{0};  ///< `ERRORSRC.OVERRUN`: a byte arrived while the previous one still lay in `RXD`.
+    uint32_t framing{0};  ///< `ERRORSRC.FRAMING`: no valid stop bit.
+    uint32_t brk{0};      ///< `ERRORSRC.BREAK`: the line stayed low for a whole character.
+  };
+  /// The error flags counted so far.
+  [[nodiscard]] RxErrors rx_errors() const { return errors_; }
 
   /// The UARTE1 interrupt handler's body.
   static void on_interrupt();
@@ -104,26 +123,20 @@ class UarteLink final : public hal::LinkHal {
  private:
   /// Handles the receiver's events; see the class text.
   void handle_interrupt_();
-  /// Starts the receiver on the buffer `filling_` names, with the buffer-to-buffer shortcut on.
-  void start_receiver_();
-  /// Stops the receiver so the partial buffer is written out (see the class text).
-  void request_flush_();
-  /// Starts the receiver again after a flush, in the buffer the flush did not use.
-  void resume_after_flush_();
+  /// Reads and clears `ERRORSRC` and counts the flags it held (main loop only). @return true if it held an overrun.
+  bool count_errors_();
+  /// The hardware byte count, latched and read back.
+  static uint32_t read_count_();
 
-  PinNumber rx_pin_;         ///< The receive pin.
-  PinNumber tx_pin_;         ///< The transmit pin.
-  hal::PlatformHal &clock_;  ///< The `t_us` clock, for the idle and flush timing.
-  uint8_t rx_buffers_[2]
-                     [RX_CHUNK]{};  ///< The EasyDMA receive buffers; DMA fills one while the handler empties the other.
-  volatile uint8_t filling_{0};     ///< Index of the buffer the receiver is filling now.
-  volatile bool stopping_{false};   ///< A flush was requested and its `RXTO` has not been seen.
-  volatile bool flush_endrx_expected_{false};  ///< The `ENDRX` of the transfer a flush stopped has not been seen yet.
-  volatile uint8_t flush_buffer_{0};  ///< The buffer that was filling when the flush began: where its bytes are.
-  bool bytes_pending_{false};         ///< Bytes arrived since the last flush (main loop only).
-  uint32_t last_byte_us_{0};          ///< When read() last saw a byte arrive, on the `t_us` clock (main loop only).
-  uint32_t stop_us_{0};               ///< When the flush in progress began, on the `t_us` clock (main loop only).
-  core::ByteRing<RX_RING> ring_;      ///< Received bytes from the handler to read().
+  PinNumber rx_pin_;                    ///< The receive pin.
+  PinNumber tx_pin_;                    ///< The transmit pin.
+  hal::PlatformHal &clock_;             ///< The `t_us` clock, for the settle time of the count and the idle timing.
+  models::nrf52840::UarteRxStream rx_;  ///< The buffers, which one is filling and the ring (see the class text).
+  /// The count that is safe to read from RAM, from the samples read() takes (main loop only).
+  models::nrf52840::RxdrdySettle settle_{core::uart_char_time_us(BAUD, core::UART_8N1)};
+  RxErrors errors_;  ///< The `ERRORSRC` flags counted (main loop only).
+  uint32_t lost_reported_{
+      0};  ///< What take_rx_lost() has reported so far, of rx_lost() plus the flags (main loop only).
   uint8_t tx_buffer_[TX_CAPACITY]{};  ///< The bytes of the transfer in flight.
   /// A transfer was started and tx_idle() has not yet seen its last stop bit leave; write() checks `ENDTX` instead, so
   /// a new transfer never waits for tx_idle() (main loop only).

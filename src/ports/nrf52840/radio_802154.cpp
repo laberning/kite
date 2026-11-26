@@ -4,6 +4,7 @@
 
 #include "ports/nrf52840/radio_802154.h"
 
+#include "core/bounded_wait.h"
 #include "core/codec/crc16.h"
 #include "core/critical_section.h"
 #include "core/time.h"
@@ -126,12 +127,6 @@ uint32_t end_counter_total() {
 }
 #endif
 
-/// Connects @p event to @p task through PPI channel @p channel.
-template<class Event, class Task> void connect(uint32_t channel, const Event &event, const Task &task) {
-  NRF_PPI->CH[channel].EEP = reinterpret_cast<uint32_t>(&event);
-  NRF_PPI->CH[channel].TEP = reinterpret_cast<uint32_t>(&task);
-}
-
 /// The registers of the END capture that models::nrf52840::EndCaptureGate drives: the PPI channel of the capture, and
 /// the clock timer's register it shares with the clear-channel check's compare.
 struct EndCaptureHw {
@@ -179,9 +174,8 @@ void Radio802154::begin() {
   if (!hfxo_running()) {
     NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
     NRF_CLOCK->TASKS_HFCLKSTART = 1;
-    const uint32_t started_us = clock_.now_us();
-    while (!hfxo_running() && core::elapsed_us(started_us, clock_.now_us()) < HFXO_START_TIMEOUT_US) {
-    }
+    // The result is not needed: a crystal that is not running yet is started again and counted by poll().
+    core::wait_for(hfxo_running, HFXO_START_TIMEOUT_US, [this] { return clock_.now_us(); });
   }
 
   RADIO->MODE = RADIO_MODE_MODE_Ieee802154_250Kbit << RADIO_MODE_MODE_Pos;
@@ -200,13 +194,14 @@ void Radio802154::begin() {
 
   // The timestamps: the clock is captured by hardware at the SFD and at the end of every frame, so
   // interrupt latency never enters them.
-  connect(PpiChannel::SYNC, RADIO->EVENTS_ADDRESS, TIMER->TASKS_CAPTURE[ClockChannel::SYNC]);
-  connect(PpiChannel::PHY_END, RADIO->EVENTS_PHYEND, TIMER->TASKS_CAPTURE[ClockChannel::PHY_END]);
-  connect(PpiChannel::RX_END, RADIO->EVENTS_END, TIMER->TASKS_CAPTURE[ClockChannel::RX_END]);  // enabled by receiving
+  ppi_connect(PpiChannel::SYNC, RADIO->EVENTS_ADDRESS, TIMER->TASKS_CAPTURE[ClockChannel::SYNC]);
+  ppi_connect(PpiChannel::PHY_END, RADIO->EVENTS_PHYEND, TIMER->TASKS_CAPTURE[ClockChannel::PHY_END]);
+  ppi_connect(PpiChannel::RX_END, RADIO->EVENTS_END,
+              TIMER->TASKS_CAPTURE[ClockChannel::RX_END]);  // enabled by receiving
   // The timed starts.
-  connect(PpiChannel::TX_START, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_TXEN);
-  connect(PpiChannel::CCA_RXEN, TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN], RADIO->TASKS_RXEN);
-  connect(PpiChannel::CCA_ED, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_EDSTART);
+  ppi_connect(PpiChannel::TX_START, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_TXEN);
+  ppi_connect(PpiChannel::CCA_RXEN, TIMER->EVENTS_COMPARE[ClockChannel::CCA_RXEN], RADIO->TASKS_RXEN);
+  ppi_connect(PpiChannel::CCA_ED, TIMER->EVENTS_COMPARE[ClockChannel::TX_START], RADIO->TASKS_EDSTART);
   NRF_PPI->CHENCLR = PPI_TX_CHAIN | PPI_CCA_CHAIN;
   EndCaptureHw end_hw;
   end_gate_.reset(end_hw);
@@ -219,7 +214,7 @@ void Radio802154::begin() {
   END_COUNTER->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
   END_COUNTER->TASKS_CLEAR = 1;
   END_COUNTER->TASKS_START = 1;
-  connect(PpiChannel::TX_END_COUNT, RADIO->EVENTS_END, END_COUNTER->TASKS_COUNT);
+  ppi_connect(PpiChannel::TX_END_COUNT, RADIO->EVENTS_END, END_COUNTER->TASKS_COUNT);
   NRF_PPI->CHENSET = 1UL << PpiChannel::TX_END_COUNT;
 #endif
 
@@ -370,8 +365,8 @@ void Radio802154::take_rssi_if_due_() {
   // The sample takes RSSIPERIOD (0.25 µs by the product specification); the wait is a bound, not the expected time.
   RADIO->EVENTS_RSSIEND = 0;
   RADIO->TASKS_RSSISTART = 1;
-  if (!model::wait_for([] { return RADIO->EVENTS_RSSIEND != 0; }, model::MIN_ARM_US,
-                       [this] { return clock_.now_us(); })) {
+  if (!core::wait_for([] { return RADIO->EVENTS_RSSIEND != 0; }, model::MIN_ARM_US,
+                      [this] { return clock_.now_us(); })) {
     events_->on_radio_fault(index_, FAULT_RSSI_NOT_MEASURED);  // no sample: RSSISAMPLE still holds an earlier one
     return;
   }

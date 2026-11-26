@@ -96,11 +96,17 @@ bool HostLinks::dispatch_(size_t index, CommandHandler &handler) {
   return true;
 }
 
-void HostLinks::poll_rx(CommandHandler &handler) {
+void HostLinks::take_link_events_(CommandHandler &handler) {
   for (size_t index = 0; index < port_count_; index++) {
     if (ports_[index].link->take_closed() && host_ == index)
       release_(index, handler);
+    if (ports_[index].link->take_rx_lost() != 0)
+      stats_.link_err++;  // a run of lost bytes counts once, however many bytes it took
   }
+}
+
+void HostLinks::poll_rx(CommandHandler &handler) {
+  take_link_events_(handler);
   check_expiry_();
   for (size_t index = 0; index < port_count_; index++) {
     Port &port = ports_[index];

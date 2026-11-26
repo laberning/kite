@@ -976,6 +976,36 @@ TEST_F(DispatcherTest, EveryValidHostVectorGetsAReplyOrAnErrorThatIsNotAFramingE
   }
 }
 
+TEST_F(DispatcherTest, AFrameMergedWithTheNextByALostDelimiterIsNeverExecuted) {
+  // Two frames whose first delimiter was lost decode as one: COBS puts a zero where the first frame ended, and the
+  // CRC-16/KERMIT of `message, crc, 0x00, message` still ends in the second CRC (a CRC that includes its own CRC is
+  // 0, a zero byte keeps it 0). The frame is therefore valid and reaches the dispatcher as the first command with a
+  // longer body, which every layout but a TLV list refuses as `bad_length`, and a `set_params` judges as one list
+  // whose tail is not parameters. That holds for every pair of the spec's vectors; for a `set_params` in general it
+  // depends on its CRC, since the tail `crc, 0x00, second message` starts as a TLV with id and length from the CRC.
+  size_t merged = 0;
+  for (const ::bridle::Vector &first : ::bridle::VECTORS) {
+    for (const ::bridle::Vector &second : ::bridle::VECTORS) {
+      if (!first.valid || !second.valid || first.direction != ::bridle::VectorDirection::HOST_TO_COPROC ||
+          second.direction != ::bridle::VectorDirection::HOST_TO_COPROC)
+        continue;
+      codec::Deframer d;
+      codec::Deframer::Result result = codec::Deframer::Result::NONE;
+      for (size_t i = 0; i + 1 < first.wire_len; i++)  // the first frame without its delimiter
+        result = d.feed(first.wire[i]);
+      for (size_t i = 0; i < second.wire_len; i++)
+        result = d.feed(second.wire[i]);
+      ASSERT_EQ(result, codec::Deframer::Result::MESSAGE) << first.name << " + " << second.name;
+      merged++;
+      dispatcher.handle_command(d.message());
+      QueuedEvent event;
+      while (queue.pop(event))
+        EXPECT_EQ(event.msg_type, static_cast<uint8_t>(MsgType::ERROR)) << first.name << " + " << second.name;
+    }
+  }
+  EXPECT_GT(merged, 100U);
+}
+
 // === The development-build param test_fcs_xor (D4) ===
 
 /// A set_params body for radio 0 with the development param set to @p mask (two bytes, little-endian).

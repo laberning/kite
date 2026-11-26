@@ -24,8 +24,9 @@ class SpiBus {
   /// clocking the same number into @p rx, releases NSS.
   /// @param tx bytes to send: the opcode first (spec of the chip: SX1261/2 datasheet, "SPI interface").
   /// @param rx where the bytes clocked in go; may be null when the reply is not wanted.
-  /// @return false when BUSY did not fall within the chip's limit: the chip is not answering, and the
-  ///         port reports a radio fault. Nothing was clocked.
+  /// @return false when BUSY did not fall within the chip's limit (the chip is not answering; nothing was clocked)
+  ///         or the bus did not finish the frame within the time its clock allows (the bus is stuck): the port
+  ///         reports a radio fault either way.
   virtual bool transfer(const uint8_t *tx, uint8_t *rx, size_t len) = 0;
 
   /// Pulses the RESET pin low long enough for the chip to restart and waits for BUSY to fall.

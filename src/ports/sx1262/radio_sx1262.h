@@ -25,7 +25,8 @@ struct Board {
 
 /// Fault codes of CoreEvents::on_radio_fault() for this chip.
 namespace fault {
-static constexpr uint16_t BUSY_TIMEOUT = 1;   ///< BUSY did not fall: the chip does not answer.
+static constexpr uint16_t BUSY_TIMEOUT = 1;  ///< A bus transfer failed: BUSY did not fall (the chip does not answer) or
+                                             ///< the bus did not finish a frame in time.
 static constexpr uint16_t DEVICE_ERRORS = 2;  ///< `GetDeviceErrors` was not 0 after the start-up (TCXO, calibration).
 static constexpr uint16_t BAD_PARAMS = 3;     ///< The chip has no register for params the core accepted.
 static constexpr uint16_t TX_TIMEOUT =

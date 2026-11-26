@@ -214,6 +214,14 @@ class FakeLink : public hal::LinkHal {
 
   [[nodiscard]] bool tx_idle() const override { return !tx_busy_; }
 
+  uint32_t take_rx_lost() override {
+    const uint32_t lost = rx_lost_;
+    rx_lost_ = 0;
+    return lost;
+  }
+  /// Makes the next take_rx_lost() answer @p count, as a receiver that lost input does.
+  void lose_input(uint32_t count) { rx_lost_ += count; }
+
   /// Makes tx_idle() false (@p busy) or true: the transmitter still holds bytes write() took.
   void set_tx_busy(bool busy) { tx_busy_ = busy; }
 
@@ -238,6 +246,7 @@ class FakeLink : public hal::LinkHal {
   std::vector<uint8_t> from_core_;  ///< Every byte the core wrote, in order.
 
  private:
+  uint32_t rx_lost_{0};            ///< What the next take_rx_lost() answers.
   size_t write_budget_{SIZE_MAX};  ///< Bytes the link still accepts.
   bool opened_{false};             ///< A host opened the link since take_opened() last said so.
   bool closed_{false};             ///< A host closed the link since take_closed() last said so.

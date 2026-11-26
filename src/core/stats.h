@@ -21,7 +21,11 @@ struct Stats {
   uint32_t rx_overflow{0};  ///< A frame event was dropped because the event queue was full.
   uint32_t tx_ok{0};        ///< A `tx` completed and its `tx_done` was queued.
   uint32_t tx_err{0};       ///< A `tx` ended in `error` after it was accepted (`channel_busy`, `radio_fault`).
-  uint32_t link_err{0};     ///< A frame on a host link had a bad COBS encoding, CRC or length (spec §2.2).
+  /// A frame on a host link had a bad COBS encoding, CRC or length (spec §2.2), or a link's receiver reported input it
+  /// lost (hal::LinkHal::take_rx_lost()): a byte it dropped, one the hardware counted and never stored, or a framing,
+  /// break or overrun error. Lost input counts once per report, however many bytes it took. A host reset may count:
+  /// the host's boot output on the receive line can raise a framing or break error or a frame that fails its CRC.
+  uint32_t link_err{0};
   uint32_t log_dropped{0};  ///< A `log` event was dropped to keep room for others (spec §6).
   uint32_t rx_short{0};     ///< A frame below the radio's `rx_min_psdu` was dropped without an event (spec §4).
 

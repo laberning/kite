@@ -309,6 +309,15 @@ reads `longest us/runs`: the longest run in µs and how many runs were measured,
   counted, `S` the difference at the last frame's end and `L` the largest difference seen. `N` below `M` at the end of a
   train means a frame that the core counted as sent did not end in the radio.
 
+- `uart lost N (overrun bytes M), flags overrun O framing F break B`: the bytes the UART receiver could not keep (the
+  ring's overflow and bytes the byte counter saw that never reached a buffer), of which `M` are the bytes an overrun
+  cost (every one, found when the buffer it belonged to ends), and the number of passes that found the UARTE's overrun,
+  framing or break flag set, since boot (one flag stands for any number of errors between two passes). A link that
+  loses nothing reads 0 in all five; any other value is input the host sent that did not arrive. Lost input is also
+  counted in `link_err` of `stats`, once per report, and a host reset may count there: its boot output on the receive
+  line raises framing or break errors. After an overrun the commands in the buffer being filled wait until the host
+  sends more input or resets the board ([ADR 0015](adr/0015-the-uart-receiver-is-never-stopped.md)).
+
 The lines are sent only while the host has `log` enabled: the first report 5 s after the host enabled `log`, whatever
 the values are, and then one whenever 5 s have passed and a value has changed. The first report waits because a host
 that enables `log` goes on configuring the radio and drops the events that arrive before its replies. The conformance

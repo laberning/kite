@@ -40,6 +40,13 @@ class LinkHal {
   /// USB FIFO. The default is true, for a link whose write() hands the bytes over finally.
   [[nodiscard]] virtual bool tx_idle() const { return true; }
 
+  /// How many times since the last call the link's receiver could not keep what the host sent: a byte it dropped for
+  /// want of room, one the hardware counted and never stored, or an error the hardware flagged (overrun, framing,
+  /// break). HostLinks counts a non-zero answer as one link error (`Stats::link_err`): a lost byte can leave a frame
+  /// that still passes its CRC, so the loss is counted where it happens, not only where a frame fails. The default is
+  /// 0: a link whose receiver loses nothing it can detect (a USB port's bytes are delivered by the bus protocol).
+  virtual uint32_t take_rx_lost() { return 0; }
+
   /// The longest, in ms, that a working link may refuse every byte of write() after the core has staged them, for a
   /// link that holds bytes back on purpose (a USB port waits out the host's open, UsbLink::OPEN_SETTLE_MS). A
   /// reboot waits this long, plus its own drain time, before it gives up on the replies (see

@@ -1,6 +1,6 @@
 # ADR 0008: The UART baud rate is a build option
 
-**Status:** Accepted · **Recorded:** 2026-10
+**Status:** Accepted, amended by [ADR 0015](0015-the-uart-receiver-is-never-stopped.md) (no flush after an idle time exists) · **Recorded:** 2026-10
 
 ## Context
 

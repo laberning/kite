@@ -1,5 +1,6 @@
 /// @file uarte_link.cpp
-/// @brief UARTE1 with EasyDMA double-buffered reception, a flush on idle and DMA transmission.
+/// @brief UARTE1 with EasyDMA double-buffered reception that is never stopped, partial hand-over by a hardware byte
+/// count, and DMA transmission.
 /// @ingroup kite_ports
 
 #include "ports/nrf52840/uarte_link.h"
@@ -10,14 +11,20 @@
 #include <Arduino.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace kite::ports::nrf52840 {
+
+using models::nrf52840::UARTE_RX_CHUNK;
 
 namespace {
 
 /// The instance Kite owns (see Allocation); UARTE0 belongs to the Adafruit core's `Serial1`.
 NRF_UARTE_Type *const UART = NRF_UARTE1;
+
+/// The counter of received bytes (see Allocation).
+NRF_TIMER_Type *const rx_counter = rx_counter_timer();
 
 /// Pin select value that leaves a UARTE signal unconnected.
 constexpr uint32_t PSEL_DISCONNECTED = 0xFFFFFFFFUL;
@@ -59,65 +66,85 @@ void UarteLink::begin() {
   UART->CONFIG = (UARTE_CONFIG_HWFC_Disabled << UARTE_CONFIG_HWFC_Pos) |
                  (UARTE_CONFIG_PARITY_Excluded << UARTE_CONFIG_PARITY_Pos);  // 8N1; one stop bit is the only choice
   UART->BAUDRATE = baudrate_register(BAUD);
+
+  // The byte counter: every RXDRDY counts, and the count is latched at every ENDRX, both by hardware (PPI), so no
+  // interrupt latency enters either. Set up before the receiver starts, so no byte is missed.
+  rx_counter->TASKS_STOP = 1;
+  rx_counter->MODE = TIMER_MODE_MODE_Counter;
+  rx_counter->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
+  rx_counter->TASKS_CLEAR = 1;
+  rx_counter->TASKS_START = 1;
+  ppi_connect(PpiChannel::RXDRDY_COUNT, UART->EVENTS_RXDRDY, rx_counter->TASKS_COUNT);
+  ppi_connect(PpiChannel::RX_BUFFER_END, UART->EVENTS_ENDRX, rx_counter->TASKS_CAPTURE[RxCounterChannel::BUFFER_END]);
+  NRF_PPI->CHENSET = (1UL << PpiChannel::RXDRDY_COUNT) | (1UL << PpiChannel::RX_BUFFER_END);
+
   UART->ENABLE = UARTE_ENABLE_ENABLE_Enabled;
 
   UART->EVENTS_RXDRDY = 0;
   UART->EVENTS_ENDTX = 0;
+  UART->EVENTS_ENDRX = 0;
+  UART->EVENTS_RXSTARTED = 0;
+  UART->ERRORSRC = UART->ERRORSRC;  // write 1 to clear
   UART->INTENCLR = ~0UL;
-  UART->INTENSET = UARTE_INTENSET_RXSTARTED_Msk | UARTE_INTENSET_ENDRX_Msk | UARTE_INTENSET_RXTO_Msk;
+  UART->INTENSET = UARTE_INTENSET_RXSTARTED_Msk | UARTE_INTENSET_ENDRX_Msk;
 
   active_link = this;
   NVIC_SetPriority(UARTE1_IRQn, Allocation::UARTE_PRIORITY);
   NVIC_ClearPendingIRQ(UARTE1_IRQn);
   NVIC_EnableIRQ(UARTE1_IRQn);
 
-  filling_ = 0;
-  start_receiver_();
-}
-
-void UarteLink::start_receiver_() {
-  UART->EVENTS_ENDRX = 0;
-  UART->EVENTS_RXTO = 0;
-  UART->RXD.PTR = reinterpret_cast<uint32_t>(rx_buffers_[filling_]);
-  UART->RXD.MAXCNT = RX_CHUNK;
+  rx_.begin(read_count_());
+  settle_.reset(read_count_(), clock_.now_us());
+  UART->RXD.PTR = reinterpret_cast<uint32_t>(rx_.buffer(rx_.filling()));
+  UART->RXD.MAXCNT = UARTE_RX_CHUNK;
   UART->SHORTS = UARTE_SHORTS_ENDRX_STARTRX_Msk;  // continue into the next buffer with no gap
   UART->TASKS_STARTRX = 1;
 }
 
-void UarteLink::request_flush_() {
-  flush_buffer_ = filling_;
-  flush_endrx_expected_ = true;
-  stopping_ = true;
-  UART->SHORTS =
-      0;  // the flushing ENDRX must not restart the receiver before the handler has moved to the other buffer
-  bytes_pending_ = false;
-  stop_us_ = clock_.now_us();
-  UART->TASKS_STOPRX = 1;
+uint32_t UarteLink::read_count_() {
+  rx_counter->TASKS_CAPTURE[RxCounterChannel::READ] = 1;
+  const uint32_t count = rx_counter->CC[RxCounterChannel::READ];
+  // The bytes the count vouches for are written by the DMA, which the compiler cannot see: no read of a buffer may move
+  // before the count was read.
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+  return count;
 }
 
-void UarteLink::resume_after_flush_() {
-  stopping_ = false;
-  // The buffer that was filling still holds the bytes the flush wrote (or is about to); the receiver
-  // goes on in the other one, so nothing it received is overwritten before the handler has copied it.
-  filling_ = flush_buffer_ ^ 1U;
-  start_receiver_();
+bool UarteLink::count_errors_() {
+  const uint32_t flags = UART->ERRORSRC;
+  if (flags == 0)
+    return false;
+  UART->ERRORSRC = flags;  // write 1 to clear
+  if ((flags & UARTE_ERRORSRC_OVERRUN_Msk) != 0)
+    errors_.overrun++;
+  if ((flags & UARTE_ERRORSRC_FRAMING_Msk) != 0)
+    errors_.framing++;
+  if ((flags & UARTE_ERRORSRC_BREAK_Msk) != 0)
+    errors_.brk++;
+  return (flags & UARTE_ERRORSRC_OVERRUN_Msk) != 0;
 }
 
 size_t UarteLink::read(uint8_t *buffer, size_t capacity) {
-  if (UART->EVENTS_RXDRDY != 0) {
-    UART->EVENTS_RXDRDY = 0;
-    bytes_pending_ = true;
-    last_byte_us_ = clock_.now_us();
-  } else if (bytes_pending_ && !stopping_ && static_cast<uint32_t>(clock_.now_us() - last_byte_us_) >= FLUSH_IDLE_US) {
-    request_flush_();
-  } else if (stopping_ && static_cast<uint32_t>(clock_.now_us() - stop_us_) >= STOP_TIMEOUT_US) {
-    resume_after_flush_();  // RXTO never came: take the receiver back
-  } else if (flush_endrx_expected_ && !stopping_ &&
-             static_cast<uint32_t>(clock_.now_us() - stop_us_) >= STOP_TIMEOUT_US) {
-    flush_endrx_expected_ =
-        false;  // no ENDRX came for the flush (it had no bytes to report): a later ENDRX is a full buffer
-  }
-  return ring_.pop(buffer, capacity);
+  // The flags are read before the count is sampled: the flag of a byte that a sample counts is then seen no later than
+  // the pass that hands that sample's bytes over.
+  const bool overrun = count_errors_();
+  // The count is read before the time is: the time stamp is then never earlier than the count it labels, so a sample
+  // never looks older than it is.
+  const uint32_t count = read_count_();
+  const uint32_t settled = settle_.update(count, clock_.now_us());
+  // The handler also pushes into the ring (the end of a buffer), so it is held off for the few µs of the hand-over. The
+  // UARTE keeps receiving meanwhile, and its event waits for the interrupt to be enabled again.
+  NVIC_DisableIRQ(UARTE1_IRQn);
+  rx_.deliver_partial(settled, overrun);
+  NVIC_EnableIRQ(UARTE1_IRQn);
+  return rx_.read(buffer, capacity);
+}
+
+uint32_t UarteLink::take_rx_lost() {
+  const uint32_t total = rx_.lost() + errors_.overrun + errors_.framing + errors_.brk;
+  const uint32_t fresh = total - lost_reported_;
+  lost_reported_ = total;
+  return fresh;
 }
 
 size_t UarteLink::write(const uint8_t *data, size_t length) {
@@ -160,32 +187,19 @@ bool UarteLink::tx_idle() const {
 }
 
 void UarteLink::handle_interrupt_() {
-  // ENDRX before RXSTARTED: when both are pending the buffer that ended must be emptied and
-  // `filling_` advanced before the free buffer for the next transfer is chosen.
+  // ENDRX before RXSTARTED: when both are pending the buffer that ended must be handed over and the filling buffer
+  // advanced before the free buffer for the next transfer is chosen.
   if (UART->EVENTS_ENDRX != 0) {
     UART->EVENTS_ENDRX = 0;
-    if (flush_endrx_expected_) {
-      // The end of the transfer a flush stopped: its bytes are in the buffer the flush started from,
-      // whether RXTO came before this or comes after.
-      flush_endrx_expected_ = false;
-      ring_.push(rx_buffers_[flush_buffer_], UART->RXD.AMOUNT);
-    } else {
-      ring_.push(rx_buffers_[filling_], UART->RXD.AMOUNT);
-      filling_ = filling_ ^ 1U;
-    }
+    rx_.buffer_ended(rx_counter->CC[RxCounterChannel::BUFFER_END], UART->RXD.AMOUNT);
   }
   if (UART->EVENTS_RXSTARTED != 0) {
     UART->EVENTS_RXSTARTED = 0;
     // The pointer is double-buffered: this value is taken by the next STARTRX, the shortcut at ENDRX.
-    UART->RXD.PTR = reinterpret_cast<uint32_t>(rx_buffers_[filling_ ^ 1U]);
-    UART->RXD.MAXCNT = RX_CHUNK;
+    UART->RXD.PTR = reinterpret_cast<uint32_t>(rx_.buffer(rx_.next()));
+    UART->RXD.MAXCNT = UARTE_RX_CHUNK;
   }
-  if (UART->EVENTS_RXTO != 0) {
-    UART->EVENTS_RXTO = 0;
-    if (stopping_)
-      resume_after_flush_();
-  }
-  (void) UART->EVENTS_RXTO;  // read back so the cleared events are not seen again on return
+  (void) UART->EVENTS_RXSTARTED;  // read back so the cleared events are not seen again on return
 }
 
 void UarteLink::on_interrupt() {

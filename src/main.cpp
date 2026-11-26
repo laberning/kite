@@ -66,6 +66,9 @@ struct SpanReport {
     return span.max_us() != max_us || (span.runs() != 0) != ran;
   }
 };
+
+/// The UART receiver's error flags counted, summed: one number for the report to compare against what it said before.
+uint32_t uart_error_flags(const UarteLink::RxErrors &errors) { return errors.overrun + errors.framing + errors.brk; }
 #endif
 
 /// Half a period of the LED's blink while no host has sent a command yet, in µs.
@@ -151,6 +154,8 @@ void loop() {
   static SpanReport reported_radio;
   static SpanReport reported_turnaround;
   static uint32_t reported_shortfall = 0;
+  static uint32_t reported_uart_lost = 0;
+  static uint32_t reported_uart_errors = 0;
   // Only while the host takes `log` events, first a period after it enabled them whatever the values are, then on a
   // change (ReportSchedule): a bench reads the probes after a run by enabling `log` without a reset.
   const auto changed = [&] {
@@ -159,7 +164,8 @@ void loop() {
            reported_timer3.differs(Nrf52840Platform::longest_timer3()) ||
            reported_callback.differs(core.timers().longest_callback()) ||
            reported_radio.differs(radio.longest_handler()) || reported_turnaround.differs(radio.turnaround()) ||
-           radio.train().largest_shortfall() != reported_shortfall;
+           radio.train().largest_shortfall() != reported_shortfall || uart.rx_lost() != reported_uart_lost ||
+           uart_error_flags(uart.rx_errors()) != reported_uart_errors;
   };
   if (schedule.due(kite::core::Logger::enabled(::bridle::LogLevel::WARN, core.event_mask()), platform.now_us(),
                    changed)) {
@@ -188,6 +194,9 @@ void loop() {
     reported_radio = SpanReport::of(radio_handler);
     reported_turnaround = SpanReport::of(turnaround);
     reported_shortfall = train.largest_shortfall();
+    reported_uart_lost = uart.rx_lost();
+    const UarteLink::RxErrors uart_errors = uart.rx_errors();
+    reported_uart_errors = uart_error_flags(uart_errors);
     // Formatted before the section: vsnprintf takes about 100 µs, which the section would otherwise
     // measure as itself and report as the longest one. A log event carries 80 characters, so each line is short.
     char text[kite::core::LOG_TEXT_MAX + 1];
@@ -208,12 +217,18 @@ void loop() {
     char train_line[kite::core::LOG_TEXT_MAX + 1];
     snprintf(train_line, sizeof(train_line), "tx ends %" PRIu32 " of %" PRIu32 ", short now %" PRIu32 " max %" PRIu32,
              train.hw_ends(), train.armed(), train.shortfall_now(), train.largest_shortfall());
+    char uart_line[kite::core::LOG_TEXT_MAX + 1];
+    snprintf(uart_line, sizeof(uart_line),
+             "uart lost %" PRIu32 " (overrun bytes %" PRIu32 "), flags overrun %" PRIu32 " framing %" PRIu32
+             " break %" PRIu32,
+             reported_uart_lost, uart.rx_overrun_bytes(), uart_errors.overrun, uart_errors.framing, uart_errors.brk);
     platform.exclude_next_critical_from_measurement();
     kite::core::CriticalSection section(platform);
     core.logger().log(::bridle::LogLevel::WARN, "%s", text);
     core.logger().log(::bridle::LogLevel::WARN, "%s", timers);
     core.logger().log(::bridle::LogLevel::WARN, "%s", radio_line);
     core.logger().log(::bridle::LogLevel::WARN, "%s", train_line);
+    core.logger().log(::bridle::LogLevel::WARN, "%s", uart_line);
   }
 #endif
 }

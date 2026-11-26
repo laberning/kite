@@ -270,6 +270,18 @@ TEST_F(HostLinksTest, AnInvalidFrameIsCountedAndChoosesNoLink) {
   EXPECT_EQ(links.host_link(), 1);  // the invalid frame did not claim the UART
 }
 
+TEST_F(HostLinksTest, InputALinkLostIsCountedOncePerReportOnAnyLink) {
+  uart.lose_input(5);
+  pass();
+  EXPECT_EQ(stats.link_err, 1U) << "a run of lost bytes counts once, however many bytes it took";
+  pass();
+  EXPECT_EQ(stats.link_err, 1U) << "a report is taken once";
+  usb.lose_input(1);
+  pass();
+  EXPECT_EQ(stats.link_err, 2U) << "the other link's loss counts as well";
+  EXPECT_EQ(links.host_link(), HostLinks::NO_LINK) << "a loss selects no link";
+}
+
 TEST_F(HostLinksTest, InvalidFramesOnTheOtherLinkAreCountedToo) {
   uart.inject(hello(1));
   pass();
