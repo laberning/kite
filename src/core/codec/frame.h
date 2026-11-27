@@ -23,7 +23,7 @@ static constexpr size_t MAX_WIRE = MAX_DECODED + ((MAX_DECODED + 253) / 254) + 1
 /// @brief One decoded message, as a view: `body` points into the buffer it was parsed from.
 struct Message {
   uint8_t msg_type{0};           ///< `msg::MsgType`; 0x01..0x7F host -> co-processor, 0x80..0xFF back.
-  uint8_t seq{0};                ///< Host: command id, never 0. Co-processor: event counter (spec §2.2).
+  uint8_t seq{0};                ///< Host: command id, never 0. Co-processor: message counter (spec §2.2).
   const uint8_t *body{nullptr};  ///< The body bytes, without msg_type, seq or CRC.
   uint8_t body_len{0};           ///< 0..MAX_BODY.
 };

@@ -12,14 +12,14 @@ namespace kite::ports::nrf52840 {
 ///
 /// The line coding (baud rate, parity) a host sets is ignored, as spec §2.1 says. write() offers
 /// the port no more than its transmit FIFO has room for, because the port's own write() waits for
-/// room while a host is connected, and a host that stops reading (spec §11 C10, C16 do that on
+/// room while a host is connected, and a host that stops reading (spec §11 C4, C8 do that on
 /// purpose) would then hang the main loop. Without a host that has the port
 /// open (DTR low) write() takes nothing and returns 0, so what the core has staged, the `ready` of a
 /// boot first of all, waits for the host, and the events queue up as the core's drop rules say.
 ///
 /// The host closing the port drops DTR and RTS together, which take_closed() reports (spec §2.1). DTR low with RTS
-/// still high is a host that keeps the port open but has stopped reading (the conformance runner's hold, checks C10
-/// and C16): write() takes nothing, and the claim stays.
+/// still high is a host that keeps the port open but has stopped reading (the conformance runner's hold, checks C4
+/// and C8): write() takes nothing, and the claim stays.
 ///
 /// The caller starts the port with `Serial.begin()` before the first read() or write(), and calls
 /// read() every pass of the main loop, which is what follows DTR and RTS.

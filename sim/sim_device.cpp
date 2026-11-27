@@ -13,7 +13,7 @@ namespace {
 
 /// What the simulated device reports in `ready`: the capabilities and chip id of the nRF52840 model,
 /// and a firmware version that names the simulator.
-const core::DeviceInfo DEVICE_INFO{"0.0.0-sim", "sim", models::nrf52840::CHIP_ID, models::nrf52840::DEVICE_CAPS};
+const core::DeviceInfo DEVICE_INFO{"0.0.0-sim", "sim", models::nrf52840::CHIP, models::nrf52840::DEVICE_CAPS};
 
 }  // namespace
 

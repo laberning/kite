@@ -31,8 +31,8 @@ session tools and no USB-UART adapter is at hand.
   a valid command on the host link, after which a `hello` on the other link (and only a `hello`) takes it. A
   takeover resets the protocol state without a reboot: a transmission in progress ends without a `tx_done`, the
   radios are idle and unconfigured, the event queue is empty, `event_mask` is back at its boot value, the new link's
-  event counter restarts at 0 with the `ready` that answers, and every `ready` reports `reset_cause`
-  `link_takeover` until the next reboot. The stats keep counting. Check C14 tests both directions, the close and
+  message counter restarts at 0 with the `ready` that answers, and every `ready` reports `reset_cause`
+  `link_takeover` until the next reboot. The stats keep counting. Check C7 tests both directions, the close and
   the takeover.
 - Both links are non-blocking byte streams. A USB host that stops reading, or has not opened the
   port, takes nothing, and the events wait in the queue under the drop rules of spec §6 like any
@@ -51,4 +51,4 @@ session tools and no USB-UART adapter is at hand.
   tool's exit frees the claim.
 - Two links cost RAM for their buffers and deframers; the UART link's are sized for 100 bytes per
   millisecond (`uarte_link.h`), the USB link keeps none of its own beyond the core's FIFO.
-- The bench needs the adapter only for the UART runs (C14, and C1/C9/C11/C17 on that link).
+- The bench needs the adapter only for the UART runs (C7, and C1/C3/C5/C9 on that link).

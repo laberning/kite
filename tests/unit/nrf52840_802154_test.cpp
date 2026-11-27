@@ -28,10 +28,10 @@ TEST(Nrf52840Model, DescriptorMatchesTheAdvertisedRadio) {
   EXPECT_EQ(info.band_max_hz, 2480000000u);
   EXPECT_EQ(info.tx_power_min_dbm, -40);
   EXPECT_EQ(info.tx_power_max_dbm, 8);
-  EXPECT_EQ(info.max_payload, 125);
+  EXPECT_EQ(info.max_payload_bytes, 125);
   EXPECT_EQ(info.ramp_up_us, RAMP_UP_US);
   EXPECT_EQ(info.strobe_jitter_us, STROBE_JITTER_US);
-  EXPECT_LE(info.strobe_jitter_us, 50);  // spec §11 C5 bound
+  EXPECT_LE(info.strobe_jitter_us, 50);  // spec §11 Q4 bound
 }
 
 TEST(Nrf52840Model, DescriptorCarriesTheCapsHomeIoControlRequires) {
@@ -41,8 +41,8 @@ TEST(Nrf52840Model, DescriptorCarriesTheCapsHomeIoControlRequires) {
   EXPECT_EQ(caps & required, required);
   EXPECT_NE(caps & bridle::radio_caps::CCA, 0u);
   EXPECT_EQ(radio_info().max_preamble_bytes, 0) << "the preamble of an 802.15.4 frame is fixed";
-  const uint32_t defined = bridle::radio_caps::STROBE | bridle::radio_caps::SCHEDULED_TX | bridle::radio_caps::RX_SCAN |
-                           bridle::radio_caps::CCA;
+  const uint32_t defined =
+      bridle::radio_caps::STROBE | bridle::radio_caps::AT_TIME | bridle::radio_caps::RX_SCAN | bridle::radio_caps::CCA;
   EXPECT_EQ(caps & ~defined, 0u) << "a retired capability bit is sent as 0 (spec §4)";
 }
 
@@ -56,7 +56,7 @@ TEST(Nrf52840Model, EveryChannelCentreIsInsideTheBand) {
 
 TEST(Nrf52840Model, DeviceCapsAreBootloaderAndUsb) {
   EXPECT_EQ(DEVICE_CAPS, bridle::device_caps::BOOTLOADER | bridle::device_caps::USB_CDC);
-  EXPECT_EQ(CHIP_ID, bridle::ChipId::NRF52840);
+  EXPECT_EQ(CHIP, bridle::Chip::NRF52840);
 }
 
 struct PowerCase {
@@ -167,7 +167,7 @@ TEST(Nrf52840Model, PlanCcaMovesAStartThatLeavesNoRoomForTheCheck) {
 TEST(Nrf52840Model, TheEnergyDetectIsSixPeriodsAndFitsTheStartBound) {
   EXPECT_EQ(ED_WINDOW_US, 768u);
   EXPECT_EQ(CCA_LEAD_US, 918u);
-  EXPECT_LE(CCA_LEAD_US, bridle::profile_ieee802154_oqpsk_250k::TX_START_CCA_US);
+  EXPECT_LE(CCA_LEAD_US, bridle::profile_ieee802154_oqpsk_250k::TX_CCA_LATENCY_US);
   // Longer than the gap between two 352 us frames of a 1000 us train, so every phase overlaps a frame.
   EXPECT_GT(ED_WINDOW_US, 1000u - 352u);
 }
@@ -413,7 +413,7 @@ constexpr uint32_t ALL_FRAMES = UINT32_MAX;
 /// reads `END` alone, so every one gives the same accounting. `PHYEND` still enters the run as an interrupt source.
 constexpr int32_t PHYEND_OFFSETS_US[] = {-16, -8, 0, 8, 16};
 
-/// Runs @p frames frames of the strobe of spec vector `tx_io_wake_strobe` (a 5-byte PSDU every 1000 µs; the PHR
+/// Runs @p frames frames of the strobe of spec vector `tx_io2g4_wake_strobe` (a 5-byte PSDU every 1000 µs; the PHR
 /// reaches RAM 192 µs after a frame starts, the frame ends 352 µs after, its last bit @p phy_end_offset_us after
 /// that) past the RADIO handler, held off: it enters @p start_hold_off_us after a `FRAMESTART` that waits for it,
 /// @p end_hold_off_us after an `END` or `PHYEND` (the oldest event that waits decides), and takes 20 µs. Events are

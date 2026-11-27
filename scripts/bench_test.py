@@ -41,7 +41,7 @@ class AgainstAFakeCoprocessor(unittest.TestCase):
             self.assertIn("ready:", out)
             self.assertIn("listening on 2450000000 Hz with SFD 0x56", out)
             self.assertEqual((world.dut.sfd, world.dut.freq, world.dut.listening), (0x56, 2450000000, True))
-            self.assertEqual(world.dut.event_mask, {"frame_start", "crc_error_rx"})
+            self.assertEqual(world.dut.event_mask, {"rx_start", "rx_fcs_bad"})
             lines = trace.read_text().splitlines()
             self.assertTrue(all(line.startswith("[bridle] ") for line in lines))
             self.assertGreaterEqual(len(lines), 8)  # soft_reset, ready, three set-up commands and their answers
@@ -77,7 +77,7 @@ class AgainstAFakeCoprocessor(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(bench, "open_peer", return_value=peer), contextlib.redirect_stdout(out):
             bench.main(["bench.py", "listen", "--seconds", "0.3", "--port", "unused"])
-        self.assertIn(" rx ", out.getvalue())
+        self.assertIn(" rx_frame ", out.getvalue())
         self.assertIn(on_air.hex(), out.getvalue())
 
     def test_send_transmits_the_payload_and_prints_the_tx_done(self):
@@ -163,14 +163,14 @@ class AgainstAFakeCoprocessor(unittest.TestCase):
 
         def refusing(msg, seq, f):
             if msg == "rx_on":
-                world.dut.emit("error", {"cmd_seq": seq, "code": "param_range", "detail": 1})
+                world.dut.emit("error", {"cmd_seq": seq, "code": "out_of_range", "detail": 1})
             else:
                 original(msg, seq, f)
         world.dut.handle = refusing
         with mock.patch.object(bench, "open_peer", return_value=bench.conformance.Peer(world.dut)):
             with self.assertRaises(SystemExit) as stopped, contextlib.redirect_stdout(io.StringIO()):
                 bench.main(["bench.py", "listen", "--seconds", "0.05", "--port", "unused"])
-        self.assertIn("param_range", str(stopped.exception))
+        self.assertIn("out_of_range", str(stopped.exception))
 
 
 class Scan(unittest.TestCase):
@@ -188,11 +188,11 @@ class Scan(unittest.TestCase):
                     return super().handle(msg, seq, f)
                 self.scans.append(f)
                 if refuse:
-                    self.emit("error", {"cmd_seq": seq, "code": "param_range", "detail": 0})
+                    self.emit("error", {"cmd_seq": seq, "code": "out_of_range", "detail": 0})
                     return
                 on_air = air.with_fcs(bytes.fromhex(bench.EXAMPLE_PAYLOAD))  # heard on the third channel, 5 ms later
-                self.world.schedule(self.world.now_us + 5_000, lambda: self.emit("rx", {
-                    "radio": 0, "t_us": 1000, "freq_hz": 2475000000, "rssi_dbm": -60, "lqi": 0, "crc": "ok",
+                self.world.schedule(self.world.now_us + 5_000, lambda: self.emit("rx_frame", {
+                    "radio": 0, "t_sync_us": 1000, "freq_hz": 2475000000, "rssi_dbm": -60, "lqi": 0, "fcs": "ok",
                     "payload": on_air.hex()}))
 
         world = fake_world.World()
@@ -210,12 +210,12 @@ class Scan(unittest.TestCase):
     def test_scan_sends_the_vectors_rx_scan_and_prints_each_event_with_its_channel(self):
         code, out, dut, trace = self._run()
         self.assertEqual(code, 0)
-        vector = bench.conformance._vector("rx_scan_io_idle")
+        vector = bench.conformance._vector("rx_scan_io2g4_idle")
         self.assertEqual(dut.scans, [vector])
         self.assertEqual((vector["dwell_us"], vector["hold_us"], vector["freqs_hz"]), (1500, 8000, [2425000000, 2450000000, 2475000000]))
         self.assertIn("scanning 2425000000, 2450000000, 2475000000 Hz with SFD 0x56, dwell 1500 us, hold 8000 us", out)
-        self.assertRegex(out, r" rx  .*'freq_hz': 2475000000.*\(channel 25\)")
-        self.assertEqual(dut.event_mask, {"frame_start", "crc_error_rx"})
+        self.assertRegex(out, r" rx_frame  .*'freq_hz': 2475000000.*\(channel 25\)")
+        self.assertEqual(dut.event_mask, {"rx_start", "rx_fcs_bad"})
 
     def test_dwell_and_hold_can_be_given(self):
         _, out, dut, _ = self._run("--dwell-us", "1250", "--hold-us", "4000")
@@ -231,7 +231,7 @@ class Scan(unittest.TestCase):
     def test_a_refused_scan_stops_the_run_with_the_reason(self):
         with self.assertRaises(SystemExit) as stopped:
             self._run(refuse=True)
-        self.assertIn("rx_scan refused: param_range", str(stopped.exception))
+        self.assertIn("rx_scan refused: out_of_range", str(stopped.exception))
 
     def test_dwell_and_hold_need_the_scan(self):
         for option in ("--dwell-us", "--hold-us"):

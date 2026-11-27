@@ -26,7 +26,7 @@ namespace kite::ports::nrf52840 {
 /// **Receiving.** `RXEN` brings the receiver up and the shortcut `READY -> START` starts it; the
 /// shortcut `END -> START` restarts it after each frame, so back-to-back frames are not missed
 /// while the interrupt reads the previous one. `ADDRESS` (the SFD) starts an RSSI sample and, through PPI,
-/// captures the clock for `rx.t_us`. The PHR arrives as the first byte of the receive buffer, which is how
+/// captures the clock for `rx_frame.t_sync_us`. The PHR arrives as the first byte of the receive buffer, which is how
 /// `on_frame_start` learns the frame's length when `FRAMESTART` fires.
 ///
 /// **The next frame overwrites the receive buffer, the clock stamp and the RSSI sample** from its SFD on: 160 µs
@@ -215,7 +215,7 @@ class Radio802154 final : public hal::RadioHal {
   volatile Mode mode_{Mode::IDLE};             ///< What the radio is doing; the interrupt and poll() both read it.
   bool awaiting_disabled_{false};     ///< A transmission waits for the DISABLED event before its shortcuts are set.
   bool frame_active_{false};          ///< Between `on_frame_start` and the frame's end.
-  uint32_t stamp_us_{0};              ///< The clock stamp of the frame open, taken at its start (`rx.t_us`).
+  uint32_t stamp_us_{0};              ///< The clock stamp of the frame open, taken at its start (`rx_frame.t_sync_us`).
   uint8_t rx_buffer_[BUFFER_SIZE]{};  ///< Receive buffer: PHR, then the PSDU with its FCS.
   uint8_t tx_buffer_[BUFFER_SIZE]{};  ///< Transmit buffer: PHR, then the payload (the FCS is appended by the radio).
   uint16_t test_fcs_xor_{0};          ///< The mask for the next frame's FCS (set_test_fcs_xor()); 0 = none.

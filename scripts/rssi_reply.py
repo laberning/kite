@@ -14,13 +14,13 @@ Five cases, `--rounds` readings each, one command at a time except where the cas
     retune   `rx_on` to the other frequency and `get_rssi` in one write, so the reading is asked for in the same pass
              that starts the retune (the reply has to wait for the receiver);
     send     a `tx` with `then_rx`, then a `get_rssi` timed by a feedback loop to land just behind the end of the
-             transmission on the board's own clock (`--send-target-us`, default 200). A `busy` answer (the command arrived
+             transmission on the board's own clock (`--send-target-us`, default 200). A `radio_busy` answer (the command arrived
              while the transmission was on) is followed at once by another `get_rssi`, until the port answers a
              reading, so every round ends in the first reading the port takes after the transmission. Each reading is
              paired with the board's own `tx_done` end time, so the table gives the worst reply among the ones asked
-             within 1 ms after the end, the `busy` answers each reading followed and, for the readings that followed
+             within 1 ms after the end, the `radio_busy` answers each reading followed and, for the readings that followed
              at least one, how long after the end of the transmission they were answered: how long the port answers
-             `busy`, too long by at most the host's round trip between the last `busy` and the next ask;
+             `radio_busy`, too long by at most the host's round trip between the last `radio_busy` and the next ask;
     long     a `get_rssi` after the radio has listened on the same frequency for 500 ms;
     scan     an `rx_scan` over two frequencies with the shortest allowed dwell (200 µs), then a `get_rssi` 20 ms into the
              scan: the scan extends its dwell once for the reading (spec §3.1), and the reply is still due within the
@@ -37,11 +37,11 @@ only prompt:
                     every wait it gives A - B for the settle (docs/testing.md): the pairs within 10 dB (a
                     larger difference is a reading in a gap of the carrier, set apart), their mean and median
                     and how many read 2 to 10 dB low.
-In the carrier cases the DUT listens on the carrier's frequency and reports every carrier frame as an `rx` event, so the
+In the carrier cases the DUT listens on the carrier's frequency and reports every carrier frame as an `rx_frame` event, so the
 link is not quiet while the carrier lasts: the cases wait a fixed time after the carrier starts, never for silence.
 Every reading of the first three of these must be at or above the threshold of vector `tx_cca`; a lower one is counted as blind.
 
-The report gives, per case, the readings, the `busy` refusals, and the median, 99th percentile and maximum of `pass` and
+The report gives, per case, the readings, the `radio_busy` refusals, and the median, 99th percentile and maximum of `pass` and
 `prev` in µs (and, for a carrier case, of the level in dBm and the blind readings). The maximum of `prev` over the cases
 is the measured bound; the margin on top is a decision.
 
@@ -72,9 +72,9 @@ REPLY_WINDOW_S = 0.5  # how long the reply, and its log line, may take to reach 
 LINE_WINDOW_S = 0.05  # after the reply: how long the probe's log line may take
 SEND_WINDOW_S = 0.001  # a reading asked this soon after the end of a transmission counts as "right after a send"
 SEND_TARGET_US = 200  # `send`: how long after the end of the transmission the reply should be queued, on the board
-SEND_BUSY_CAP = 200  # `send`: how often a round asks again after `busy` before it gives up on a reading
+SEND_BUSY_CAP = 200  # `send`: how often a round asks again after `radio_busy` before it gives up on a reading
 CARRIER_PAUSE_S = 0.01  # after a carrier starts, before the DUT is asked: a fixed time, not a wait for silence
-BUSY_STEP_S = 0.0003  # `send`: how much later the next `get_rssi` goes after one that was refused `busy`
+BUSY_STEP_S = 0.0003  # `send`: how much later the next `get_rssi` goes after one that was refused `radio_busy`
 CORRECTION = 0.7  # `send`: the share of a reading's distance from the target that the next wait corrects
 SPIN_S = 0.002  # a timed send sleeps until this close to its time, then spins
 SHORTEST_DWELL_US = 200  # the least `dwell_us` a scan accepts (spec §3.1)
@@ -108,7 +108,7 @@ class Reading:
     def __init__(self, reply_t: int, pass_us: int, prev_us: int, after_tx_us: int | None = None, level_dbm: int = 0):
         self.reply_t, self.pass_us, self.prev_us, self.after_tx_us = reply_t, pass_us, prev_us, after_tx_us
         self.level_dbm = level_dbm
-        self.busy_before = 0  # `busy` answers the round got before this reading (send cases that ask again at once)
+        self.busy_before = 0  # `radio_busy` answers the round got before this reading (send cases that ask again at once)
         self.carrier_on = True  # False: the carrier was not on the air for the whole of this reading (carrier cases)
 
 
@@ -118,7 +118,7 @@ class Case:
     def __init__(self, name: str, threshold_dbm: int | None = None):
         self.name, self.readings, self.busy, self.other = name, [], 0, 0
         self.pairs: list[tuple[int, Reading, Reading]] = []  # retune_delay: (host wait in µs, reading A, reading B)
-        self.gave_up = 0  # rounds that were still answered `busy` after SEND_BUSY_CAP asks
+        self.gave_up = 0  # rounds that were still answered `radio_busy` after SEND_BUSY_CAP asks
         self.no_carrier = 0  # readings taken while the carrier was not provably on the air: counted, never judged
         self.settled_dbm: int | float | None = None  # set from the settled_carrier case once it has run
         self.threshold_dbm = threshold_dbm  # set for a carrier case: a reading below it did not see the carrier
@@ -209,9 +209,9 @@ def send_together(peer: conformance.Peer, commands: list[tuple[str, dict]]) -> l
 def collect(peer: conformance.Peer, case: Case, seq: int, tx_seq: int | None = None, done_box: list | None = None):
     """Wait for the answer to `get_rssi` `seq`, the probe line that follows a reading and, with `tx_seq`, the
     `tx_done` of that transmission; record the outcome in `case`. Returns the Reading, "busy", or None when the
-    outcome was neither. A round that asks again after `busy` passes the same `done_box` (a list) every time: the
+    outcome was neither. A round that asks again after `radio_busy` passes the same `done_box` (a list) every time: the
     `tx_done` is seen once, by whichever ask is open when it arrives, and the later asks find it there. Events of
-    other kinds (a flood of `rx` while the radio hears a carrier) are skipped one by one."""
+    other kinds (a flood of `rx_frame` while the radio hears a carrier) are skipped one by one."""
     deadline = peer.clock() + REPLY_WINDOW_S
     answer = line = None
     done = done_box[0] if done_box else None
@@ -227,7 +227,7 @@ def collect(peer: conformance.Peer, case: Case, seq: int, tx_seq: int | None = N
                 done_box[:] = [message]
         if answer is not None and (answer.name == "error" or (line is not None and (tx_seq is None or done))):
             break  # an error ends it at once: the `tx_done` of a refused ask is found by the next one
-    if answer is None or (answer.name == "error" and answer.fields.get("code") != "busy"):
+    if answer is None or (answer.name == "error" and answer.fields.get("code") != "radio_busy"):
         case.other += 1
         return None
     if answer.name == "error":
@@ -281,13 +281,13 @@ def send_case(peer, kind, radio, rounds, target_us: int = SEND_TARGET_US) -> Cas
     """Readings asked right after a transmission ends, whatever the host's latency.
 
     A host cannot time a command to a few hundred µs over USB, and its latency is unknown, so the timing is a feedback
-    loop on the board's own clock. Each round sends a `tx` and, `wait_s` later, a `get_rssi`. A `busy` answer says the
+    loop on the board's own clock. Each round sends a `tx` and, `wait_s` later, a `get_rssi`. A `radio_busy` answer says the
     command arrived while the transmission was still on, so the wait grows by a step; a reading says when, on the
     board's clock, it was answered relative to the transmission's end (`tx_done`), and the wait is corrected by the
     difference to `target_us`. The loop therefore homes in on the end of the transmission and the commands that land
     just behind it are the readings the case wants: how many did is printed with the table. A round does not end on
-    `busy`: read_after_tx() asks again at once until the port answers a reading, which is the first one the port takes
-    after the transmission, so every round gives a reading and the table says how long the port answered `busy`."""
+    `radio_busy`: read_after_tx() asks again at once until the port answers a reading, which is the first one the port takes
+    after the transmission, so every round gives a reading and the table says how long the port answered `radio_busy`."""
     case = Case("send")
     freq = RADIOS[kind]["freqs"][0]
     peer.request("rx_on", {"radio": radio, "freq_hz": freq, "force": False}, "ack")
@@ -311,9 +311,9 @@ def send_case(peer, kind, radio, rounds, target_us: int = SEND_TARGET_US) -> Cas
 
 
 def read_after_tx(peer, case: Case, radio: int, tx_seq: int, done: conformance.Message | None = None):
-    """The first reading the port takes after the transmission `tx_seq`: a `get_rssi`, and after every `busy` answer
+    """The first reading the port takes after the transmission `tx_seq`: a `get_rssi`, and after every `radio_busy` answer
     another one at once, until the port answers a reading (at most SEND_BUSY_CAP asks). The reading records how many
-    `busy` answers came before it and, as every send reading does, when it was answered against the transmission's
+    `radio_busy` answers came before it and, as every send reading does, when it was answered against the transmission's
     end. Returns the Reading, the string "busy" when the cap was reached, or None when an ask got no usable answer."""
     done_box: list = [done] if done is not None else []  # a caller that has seen the `tx_done` hands it in
     busy = 0
@@ -429,7 +429,7 @@ def settled_carrier_case(peer, kind, radio, rounds, carrier: Carrier) -> Case:
         peer.pause(LONG_LISTEN_S)
         carrier.start(freq)
         # A fixed pause, not a drain: the radio listens on the carrier's frequency and reports every carrier frame as
-        # an `rx` event, so the link is never quiet and a drain would last until the carrier ends.
+        # an `rx_frame` event, so the link is never quiet and a drain would last until the carrier ends.
         peer.pause(CARRIER_PAUSE_S)
         asked = time.monotonic()
         carrier.check(case, collect(peer, case, peer.send("get_rssi", {"radio": radio})), asked)
@@ -448,8 +448,8 @@ def driver_state(driver) -> str:
 
 
 def explain(limit: str) -> str:
-    """An AirLimit's text with a refused field named: "param_range 8" of a `tx` is its `t_main_us`."""
-    found = re.search(r"refused a tx: param_range (\d+)", limit)
+    """An AirLimit's text with a refused field named: "out_of_range 8" of a `tx` is its `t_main_start_us`."""
+    found = re.search(r"refused a tx: out_of_range (\d+)", limit)
     if found:
         fields = [f["id"] for f in bridle.KSY["types"][bridle.body_types()["tx"]]["seq"]]
         index = int(found.group(1))
@@ -531,7 +531,7 @@ def send_carrier_case(peer, kind, radio, rounds, carrier: Carrier) -> Case:
     peer.request("rx_on", {"radio": radio, "freq_hz": freq, "force": False}, "ack")
     for _ in range(rounds):
         carrier.start(freq)
-        peer.pause(CARRIER_PAUSE_S)  # fixed, not a drain: the carrier's frames arrive as `rx` events all the time
+        peer.pause(CARRIER_PAUSE_S)  # fixed, not a drain: the carrier's frames arrive as `rx_frame` events all the time
         tx_seq = peer.send("tx", tx_fields(kind, radio, freq))
         done = peer.wait_for(3.0, lambda m: m.name == "tx_done" and m.fields.get("cmd_seq") == tx_seq)
         if done is None:
@@ -582,11 +582,11 @@ def report(cases: list[Case]) -> int:
                       f"{summary['set_apart']} pairs set apart (a reading in a gap of the carrier)")
         after_busy = [r.after_tx_us for r in case.readings if r.busy_before > 0 and r.after_tx_us is not None]
         if case.name.startswith("send") and (case.busy or case.gave_up or after_busy):
-            print(f"  asked again at once after `busy`: {len(after_busy)} readings followed at least one (the busy "
+            print(f"  asked again at once after `radio_busy`: {len(after_busy)} readings followed at least one (the busy "
                   f"answers came before the reading, {case.busy} in all), {case.gave_up} rounds gave up after "
                   f"{SEND_BUSY_CAP} asks")
         if after_busy:
-            print(f"  time after the end of the transmission of the readings that followed a `busy` (µs, board clock): "
+            print(f"  time after the end of the transmission of the readings that followed a `radio_busy` (µs, board clock): "
                   f"{summarize(after_busy)}")
             print("  busy answers before the reading, per such reading: "
                   f"{summarize([r.busy_before for r in case.readings if r.busy_before > 0])}")

@@ -9,7 +9,7 @@
 /// ramp-up timing, registers TXPOWER and FREQUENCY) and "POWER" (register RESETREAS).
 /// @ingroup kite_models
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/reading_deadline.h"
 #include "core/time.h"
 #include "hal/radio_hal.h"
@@ -31,7 +31,7 @@ static constexpr uint16_t RAMP_UP_US = 40;
 /// Worst-case error of a timed frame start, in µs (`strobe_jitter_us` in `ready`). A start is a
 /// hardware chain, timer compare -> PPI -> TXEN -> fast ramp-up, so software latency does not
 /// enter. What remains is the 1 µs granularity of the 1 MHz timer, under 1 µs of PPI and ramp-up
-/// variation, and margin for both; the bench check C5 confirms it.
+/// variation, and margin for both; the bench check Q4 confirms it.
 ///
 /// It describes a slot that goes out at its planned start. The core arms a slot from the handler of the one before it
 /// and plans it no earlier than its clock reading plus `RAMP_UP_US` and `hal::TX_ARM_MARGIN_US`; the reading comes 2 to
@@ -47,8 +47,8 @@ static constexpr uint16_t RAMP_UP_US = 40;
 static constexpr uint16_t STROBE_JITTER_US = 5;
 
 /// The radio's descriptor: one 802.15.4 radio, channel centres 2405..2480 MHz (spec §1),
-/// `max_payload` 125 (a 127-byte PSDU minus the FCS the radio appends), TX power -40..+8 dBm.
-/// Capabilities: `strobe`, `scheduled_tx`, `rx_scan` and `cca`; the retired capability bits are 0 (spec §4).
+/// `max_payload_bytes` 125 (a 127-byte PSDU minus the FCS the radio appends), TX power -40..+8 dBm.
+/// Capabilities: `strobe`, `at_time`, `rx_scan` and `cca`; the retired capability bits are 0 (spec §4).
 /// The preamble is the profile's fixed one, so `max_preamble_bytes` is 0.
 hal::RadioInfo radio_info();
 
@@ -57,7 +57,7 @@ hal::RadioInfo radio_info();
 static constexpr uint32_t DEVICE_CAPS = bridle::device_caps::BOOTLOADER | bridle::device_caps::USB_CDC;
 
 /// The chip's registered id in `ready` (spec §3.2).
-static constexpr bridle::ChipId CHIP_ID = bridle::ChipId::NRF52840;
+static constexpr bridle::Chip CHIP = bridle::Chip::NRF52840;
 
 // === Timed transmission ===
 
@@ -169,7 +169,7 @@ static constexpr uint32_t RX_SYNC_LEAD_US = 128;
 
 /// How long the receiver needs after RXEN before the energy detect starts, in µs: the receive chain has
 /// to settle on the new frequency before the first 128 µs period is a measurement of that channel.
-/// Product specification, RADIO "Energy detection" and the RX ramp-up timing; the bench check C15
+/// Product specification, RADIO "Energy detection" and the RX ramp-up timing; the bench check Q8
 /// confirms a clear-channel check at a known level.
 static constexpr uint32_t ED_SETTLE_US = 30;
 
@@ -223,9 +223,10 @@ struct CcaPlan {
 static constexpr uint32_t CCA_LEAD_US = RAMP_UP_US + ED_SETTLE_US + ED_WINDOW_US + CCA_DECISION_US + RAMP_UP_US;
 
 // The model keeps the bounds the spec states for the 802.15.4 profile (spec §4 profile table).
-static_assert(RAMP_UP_US <= bridle::profile_ieee802154_oqpsk_250k::RX_START_US, "rx_on listens later than the bound");
-static_assert(RAMP_UP_US <= bridle::profile_ieee802154_oqpsk_250k::TX_START_US, "tx starts later than the bound");
-static_assert(CCA_LEAD_US <= bridle::profile_ieee802154_oqpsk_250k::TX_START_CCA_US,
+static_assert(RAMP_UP_US <= bridle::profile_ieee802154_oqpsk_250k::RX_ON_LATENCY_US,
+              "rx_on listens later than the bound");
+static_assert(RAMP_UP_US <= bridle::profile_ieee802154_oqpsk_250k::TX_LATENCY_US, "tx starts later than the bound");
+static_assert(CCA_LEAD_US <= bridle::profile_ieee802154_oqpsk_250k::TX_CCA_LATENCY_US,
               "tx with cca starts later than the bound");
 static_assert(ED_WINDOW_US > FOREIGN_TRAIN_GAP_US,
               "the energy detect must outlast the gap of a 1 ms train of 352 us frames");
@@ -256,7 +257,7 @@ constexpr uint8_t lqi_from_register(uint8_t stored, uint8_t phr) {
   return phr < LQI_MIN_PHR ? uint8_t{0} : static_cast<uint8_t>(saturated);
 }
 
-/// The FCS a host expects behind the payload of a received frame (spec §4: `rx` carries the PSDU
+/// The FCS a host expects behind the payload of a received frame (spec §4: `rx_frame` carries the PSDU
 /// including the FCS), which the radio does not store: the CRC-16/KERMIT of the @p payload_len bytes
 /// at @p payload when the hardware found the FCS good (it then equals the received one), and that
 /// value inverted when it did not, because the received bytes are not kept and a host that checks the
@@ -321,9 +322,9 @@ constexpr bool rx_frame_overwritten(uint32_t stamp_us, uint32_t captured_us, boo
 }
 
 /// The `t_us` of a frame the handler reports lost (`on_frame_lost`): the SFD stamp of that frame, so the `rx_abort`
-/// never carries a later time than the `frame_start` or `rx` of the frame after it (event times on one radio never run
-/// backwards). An open frame has the stamp taken at its start (@p stamp_us); a frame whose start was never reported has
-/// only the stamp the clock holds now (@p captured_us), which is its own or a later frame's, and so still no later
+/// never carries a later time than the `rx_start` or `rx_frame` of the frame after it (event times on one radio never
+/// run backwards). An open frame has the stamp taken at its start (@p stamp_us); a frame whose start was never reported
+/// has only the stamp the clock holds now (@p captured_us), which is its own or a later frame's, and so still no later
 /// than anything reported after it.
 constexpr uint32_t lost_frame_t_us(bool frame_active, uint32_t stamp_us, uint32_t captured_us) {
   return frame_active ? stamp_us : captured_us;
@@ -509,7 +510,7 @@ static constexpr int ED_RSSIOFFS_DBM = -92;
 /// `ED_RSSIOFFS`, saturating at the range of an int8_t. The RADIO chapter's equation multiplies by
 /// `ED_RSSISCALE` (4); that factor maps a sample to the IEEE 802.15.4 energy scale of 0..255, not to dB. Nordic's
 /// erratum for revision 1 corrects the chapter, and Nordic's 802.15.4 driver converts the same way; on the bench the
-/// -63 dBm carrier of check C15 (an estimate from the path loss) read 22 counts, -70 dBm.
+/// -63 dBm carrier of check Q8 (an estimate from the path loss) read 22 counts, -70 dBm.
 constexpr int8_t ed_dbm(uint8_t edlvl) {
   const int dbm = ED_RSSIOFFS_DBM + edlvl;
   return static_cast<int8_t>(dbm > INT8_MAX ? INT8_MAX : dbm);

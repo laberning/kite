@@ -5,7 +5,7 @@
 /// Ports implement it for a chip; the simulator implements it for the host.
 /// @ingroup kite_hal
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "hal/core_events.h"
 
 #include <cstdint>
@@ -22,14 +22,14 @@ static constexpr uint32_t TX_ARM_MARGIN_US = 20;
 /// The values are owned by the chip's model (`src/models/`), so the port and the simulator
 /// advertise exactly the same radio.
 struct RadioInfo {
-  bridle::ChipId chip{bridle::ChipId::NRF52840};  ///< The radio's own chip (the `chip` of its descriptor).
-  uint16_t profiles{0};                           ///< `bridle::phy_profiles` bits: the PHY profiles the radio offers.
-  uint32_t band_min_hz{0};                        ///< Lowest frequency the radio accepts, in Hz.
-  uint32_t band_max_hz{0};                        ///< Highest frequency the radio accepts, in Hz.
-  int8_t tx_power_min_dbm{0};                     ///< Lowest TX power step, in dBm.
-  int8_t tx_power_max_dbm{0};                     ///< Highest TX power step, in dBm.
-  uint8_t max_payload{0};                         ///< Longest `tx` payload in bytes (spec §4; profile table).
-  uint32_t caps{0};                               ///< `bridle::radio_caps` bits.
+  bridle::Chip chip{bridle::Chip::NRF52840};  ///< The radio's own chip (the `chip` of its descriptor).
+  uint16_t profiles{0};                       ///< `bridle::phy_profiles` bits: the PHY profiles the radio offers.
+  uint32_t band_min_hz{0};                    ///< Lowest frequency the radio accepts, in Hz.
+  uint32_t band_max_hz{0};                    ///< Highest frequency the radio accepts, in Hz.
+  int8_t tx_power_min_dbm{0};                 ///< Lowest TX power step, in dBm.
+  int8_t tx_power_max_dbm{0};                 ///< Highest TX power step, in dBm.
+  uint8_t max_payload_bytes{0};               ///< Longest `tx` payload in bytes (spec §4; profile table).
+  uint32_t caps{0};                           ///< `bridle::radio_caps` bits.
   uint16_t max_preamble_bytes{0};  ///< Longest `tx` preamble the radio sends, in bytes; 0 on a profile with a
                                    ///< fixed preamble (spec §5).
   uint32_t rssi_ready_us{0};       ///< The longest the port needs, from a receiver starting to listening, to take a
@@ -47,7 +47,7 @@ struct RadioInfo {
 ///
 /// A params list arrives a TLV at a time, so the core hands the port the whole set after each change
 /// and the port may see it incomplete: a field that is still 0 (`bitrate_bps`, `fdev_hz`,
-/// `sync_len`, `rx_len`) is not set yet. The port validates what it can, remembers the rest, and
+/// `sync_len`, `rx_capture_bytes`) is not set yet. The port validates what it can, remembers the rest, and
 /// programs the chip when it next receives or transmits, so no param order matters.
 struct GfskConfig {
   /// The longest sync word, in bytes (spec §4 `sync_word`: 1–8 bytes).
@@ -62,7 +62,7 @@ struct GfskConfig {
   uint8_t pulse_shape{0};   ///< A `bridle::PulseShape` value (`pulse_shape`); 0 = none.
   uint8_t sync_word[SYNC_WORD_MAX]{};  ///< The sync word, first byte first (`sync_word`); valid up to @ref sync_len.
   uint8_t sync_len{0};                 ///< Bytes in @ref sync_word, 1..8; 0 = not set.
-  uint8_t rx_len{0};                   ///< Bytes captured after the sync word (`rx_len`), 1..max_payload; 0 = not set.
+  uint8_t rx_capture_bytes{0};         ///< Bytes captured after the sync word, 1..max_payload_bytes; 0 = not set.
   uint8_t preamble_detect_bits{
       DEFAULT_PREAMBLE_DETECT_BITS};  ///< Preamble bits needed before the sync word is looked for: 8, 16, 24 or 32.
 };
@@ -114,7 +114,7 @@ class RadioHal {
   /// @param wanted what the host asked for.
   /// @param[out] applied what the chip will use: @p wanted with `rx_bw_hz` replaced by the nearest
   ///        supported bandwidth not below it (spec §4).
-  /// @return false when the chip cannot do a value (the core answers `param_range`). The default
+  /// @return false when the chip cannot do a value (the core answers `out_of_range`). The default
   ///         offers no `gfsk_raw`.
   [[nodiscard]] virtual bool check_gfsk(const GfskConfig & /*wanted*/, GfskConfig & /*applied*/) const { return false; }
 
@@ -124,7 +124,7 @@ class RadioHal {
 
   /// Development builds only (spec §4 leaves ids 0x80..0xFF to vendors): the FCS of the next frame
   /// sent is XORed with @p mask, then the mask is cleared; 0 clears it at once. A conformance bench
-  /// needs a frame with a bad FCS (spec §11 C3), which a radio with a hardware FCS cannot send on its
+  /// needs a frame with a bad FCS (spec §11 Q2), which a radio with a hardware FCS cannot send on its
   /// own. The default ignores the mask, for a radio that cannot do it.
   virtual void set_test_fcs_xor(uint16_t /*mask*/) {}
 

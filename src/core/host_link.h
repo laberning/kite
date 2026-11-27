@@ -3,7 +3,7 @@
 /// @file host_link.h
 /// @brief The host links (spec §2.1): deframing what the host sends on each, choosing, releasing and handing
 /// over the one host link, answering the other with `error(link_in_use)`, and writing the event queue out with
-/// the event counter assigned as each message is written.
+/// the message counter assigned as each message is written.
 /// @ingroup kite_core
 
 #include "core/codec/frame.h"
@@ -40,8 +40,8 @@ class CommandHandler {
 ///
 /// **Link selection** (spec §2.1): after a reset the first link on which a *valid* command arrives is the host
 /// link. A command on the other link is answered there with `error(link_in_use)`, and no events go there. An
-/// invalid frame (bad COBS, CRC or length) is dropped, counted in `Stats::link_err`, and selects no link. A link that
-/// reports input it lost (hal::LinkHal::take_rx_lost()) adds one to `Stats::link_err` for each report.
+/// invalid link frame (bad COBS, CRC or length) is dropped, counted in `Stats::link_err`, and selects no link. A link
+/// that reports input it lost (hal::LinkHal::take_rx_lost()) adds one to `Stats::link_err` for each report.
 ///
 /// **Release, expiry and takeover** (spec §2.1). When the host closes the port of the host link
 /// (hal::LinkHal::take_closed(), a USB port) the claim is released at once and the radios go idle. Any host
@@ -49,7 +49,7 @@ class CommandHandler {
 /// and keeps working until another link takes over. Only a valid `hello` takes a released or expired claim,
 /// on any link after a release and on the other link after an expiry; every other command there still gets
 /// `link_in_use`. A takeover resets the protocol state through CommandHandler::reset_protocol_state() and
-/// restarts the new link's event counter at 0 with the `ready` that answers the `hello`. Expiry is judged on the
+/// restarts the new link's message counter at 0 with the `ready` that answers the `hello`. Expiry is judged on the
 /// platform's `uptime_ms()` in every poll_rx() pass, so it is noticed however long the host has been silent.
 ///
 /// **Event counter** (spec §2.2): each link counts the messages written to it, starting with the
@@ -57,7 +57,7 @@ class CommandHandler {
 /// framed for writing, not when it was queued, so a message dropped from the queue leaves no gap.
 ///
 /// **Reopened links.** A link that can tell when a host opens it (hal::LinkHal::take_opened(), a USB
-/// port) stages the boot `ready` again, with event counter 0, whenever that happens before any host
+/// port) stages the boot `ready` again, with message counter 0, whenever that happens before any host
 /// link was chosen and nothing of the staged frame has been written: a `ready` written before the
 /// host listened is lost without a trace, and nothing else is sent on a link before a host speaks, so
 /// a host that opens the port after the boot, however late, finds the same first message as one that
@@ -86,7 +86,7 @@ class HostLinks {
   /// Adds a link. @return its index (0, then 1), or NO_LINK when MAX_LINKS are already added.
   uint8_t add_link(hal::LinkHal &link);
 
-  /// Stages the unsolicited `ready` (event counter 0) on every link, as the first message after a
+  /// Stages the unsolicited `ready` (message counter 0) on every link, as the first message after a
   /// boot (spec §2.1). Call it once per boot, before anything is written to a link. @p body is the
   /// encoded `ready` body.
   void send_boot_ready(const uint8_t *body, size_t len);
@@ -130,7 +130,7 @@ class HostLinks {
     size_t out_pos{0};               ///< Bytes of @ref out the link has accepted.
   };
 
-  /// Frames a message with the port's next event counter into its staging buffer. The port has none staged.
+  /// Frames a message with the port's next message counter into its staging buffer. The port has none staged.
   static void stage(Port &port, uint8_t msg_type, const uint8_t *body, size_t len);
   /// Offers the port's staged bytes to its link once.
   static void flush(Port &port);
@@ -148,7 +148,7 @@ class HostLinks {
   void check_expiry_();
 
   EventQueue &queue_;                      ///< Where events come from and replies wait.
-  Stats &stats_;                           ///< Counts invalid frames and lost input.
+  Stats &stats_;                           ///< Counts invalid link frames and lost input.
   hal::PlatformHal &platform_;             ///< For the critical sections.
   Port ports_[MAX_LINKS];                  ///< The added links.
   size_t port_count_{0};                   ///< Links added.

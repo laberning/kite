@@ -163,7 +163,7 @@ TEST(Bodies, RadioDescriptorRoundTrip) {
   r.band_max_hz = 960000000;
   r.tx_power_min_dbm = -9;
   r.tx_power_max_dbm = 22;
-  r.max_payload = 128;
+  r.max_payload_bytes = 128;
   r.caps = msg::radio_caps::CCA | msg::radio_caps::RX_SCAN;
   uint8_t buf[32];
   ByteWriter w(buf, sizeof(buf));

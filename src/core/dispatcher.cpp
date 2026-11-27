@@ -30,7 +30,7 @@ constexpr int32_t AT_TIME_MAX_US = 1100000;  ///< Latest `at_time`, after the co
 /// The device-scope radio index of `set_params`.
 constexpr uint8_t DEVICE_SCOPE = 0xFF;
 /// The bits of `event_mask` the spec defines; the reserved ones are dropped.
-constexpr uint8_t EVENT_MASK_BITS = bridle::event_mask::FRAME_START | bridle::event_mask::CRC_ERROR_RX |
+constexpr uint8_t EVENT_MASK_BITS = bridle::event_mask::RX_START | bridle::event_mask::RX_FCS_BAD |
                                     bridle::event_mask::RX_ABORT | bridle::event_mask::LOG;
 /// Longest ASCII info value copied into `ready`.
 constexpr size_t INFO_TEXT_MAX = bridle::INFO_FW_VERSION_MAX_BYTES;
@@ -64,7 +64,7 @@ bool byte_value(const codec::Tlv &tlv, uint8_t &out) {
   return true;
 }
 
-/// Reads the one-byte 802.15.4 param @p tlv into @p value: `unsupported` on another profile (spec §4), `param_range`
+/// Reads the one-byte 802.15.4 param @p tlv into @p value: `unsupported` on another profile (spec §4), `out_of_range`
 /// for another length or a value above @p max. @return false with the error in @p code.
 bool ieee802154_byte_param(bridle::PhyProfile profile, const codec::Tlv &tlv, uint32_t max, uint8_t &value,
                            ErrorCode &code) {
@@ -73,7 +73,7 @@ bool ieee802154_byte_param(bridle::PhyProfile profile, const codec::Tlv &tlv, ui
     return false;
   }
   if (!byte_value(tlv, value) || value > max) {
-    code = ErrorCode::PARAM_RANGE;
+    code = ErrorCode::OUT_OF_RANGE;
     return false;
   }
   return true;
@@ -88,7 +88,7 @@ bool stage_device_param(const codec::Tlv &tlv, bool &touched, uint8_t &mask, Err
   }
   uint8_t value = 0;
   if (!byte_value(tlv, value)) {
-    code = ErrorCode::PARAM_RANGE;
+    code = ErrorCode::OUT_OF_RANGE;
     return false;
   }
   touched = true;
@@ -138,7 +138,7 @@ void Dispatcher::handle_unlocked_(const codec::Message &message) {
   const bool decoded = codec::visit_body(message.msg_type, message.body, message.body_len,
                                          [&](const auto &body) { run_(message.msg_type, message.seq, body); });
   if (!decoded)
-    error_(message.seq, ErrorCode::BAD_LENGTH, 0);
+    error_(message.seq, ErrorCode::MALFORMED, 0);
 }
 
 bool Dispatcher::check_radio_(uint8_t seq, uint8_t radio, uint32_t needed_caps) {
@@ -266,7 +266,7 @@ size_t Dispatcher::build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity) {
     descriptor.band_max_hz = radio.band_max_hz;
     descriptor.tx_power_min_dbm = radio.tx_power_min_dbm;
     descriptor.tx_power_max_dbm = radio.tx_power_max_dbm;
-    descriptor.max_payload = radio.max_payload;
+    descriptor.max_payload_bytes = radio.max_payload_bytes;
     descriptor.max_preamble_bytes = radio.max_preamble_bytes;
     descriptor.strobe_jitter_us = radio.strobe_jitter_us;
     descriptor.caps = radio.caps;
@@ -276,7 +276,7 @@ size_t Dispatcher::build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity) {
     codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::RADIO), value, static_cast<uint8_t>(vw.size()));
   }
   const auto depth = static_cast<uint8_t>(EVENT_CAPACITY);
-  codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::RX_QUEUE_DEPTH), &depth, 1);
+  codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::EVENT_QUEUE_DEPTH), &depth, 1);
   const auto cause = static_cast<uint8_t>(took_over_ ? bridle::ResetCause::LINK_TAKEOVER : platform_.reset_cause());
   codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::RESET_CAUSE), &cause, 1);
   return w.ok() ? w.size() : 0;
@@ -318,11 +318,11 @@ bool Dispatcher::parse_gfsk_param_(uint8_t radio, const codec::Tlv &tlv, GfskPar
       modem.sync_len = tlv.len;
       params.set |= gfsk::required::SYNC_WORD;
       break;
-    case bridle::ParamId::RX_LEN:
-      modem.rx_len = reader.u8();
-      if (modem.rx_len < 1 || modem.rx_len > info.max_payload)
+    case bridle::ParamId::RX_CAPTURE_BYTES:
+      modem.rx_capture_bytes = reader.u8();
+      if (modem.rx_capture_bytes < 1 || modem.rx_capture_bytes > info.max_payload_bytes)
         return false;
-      params.set |= gfsk::required::RX_LEN;
+      params.set |= gfsk::required::RX_CAPTURE_BYTES;
       break;
     case bridle::ParamId::PREAMBLE_DETECT_BITS:
       modem.preamble_detect_bits = reader.u8();
@@ -356,7 +356,7 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
       return false;
     }
     if (tlv.len != TEST_FCS_XOR_LEN) {
-      code = ErrorCode::PARAM_RANGE;
+      code = ErrorCode::OUT_OF_RANGE;
       return false;
     }
     staged.fcs_touched = true;
@@ -368,7 +368,7 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
       // First in the list, once: it resets the radio's profile params, which later TLVs then set (spec §4).
       if (!first || staged.profile_present || !byte_value(tlv, value) ||
           value > static_cast<uint8_t>(bridle::PhyProfile::GFSK_RAW) || (info.profiles & (1U << value)) == 0) {
-        code = ErrorCode::PARAM_RANGE;
+        code = ErrorCode::OUT_OF_RANGE;
         return false;
       }
       staged.profile_present = true;
@@ -393,7 +393,7 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
       return true;
     case bridle::ParamId::TX_POWER_DBM:
       if (!byte_value(tlv, value)) {
-        code = ErrorCode::PARAM_RANGE;
+        code = ErrorCode::OUT_OF_RANGE;
         return false;
       }
       staged.power_touched = true;
@@ -404,7 +404,7 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
     case bridle::ParamId::RX_BW_HZ:
     case bridle::ParamId::PULSE_SHAPE:
     case bridle::ParamId::SYNC_WORD:
-    case bridle::ParamId::RX_LEN:
+    case bridle::ParamId::RX_CAPTURE_BYTES:
     case bridle::ParamId::PREAMBLE_DETECT_BITS:
     case bridle::ParamId::SYNC_TIMEOUT_US: {
       if (profile != bridle::PhyProfile::GFSK_RAW) {
@@ -413,7 +413,7 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
       }
       GfskParams wanted = staged.gfsk;
       if (!parse_gfsk_param_(radio, tlv, wanted) || !radios_.check_gfsk(radio, wanted, staged.applied)) {
-        code = ErrorCode::PARAM_RANGE;
+        code = ErrorCode::OUT_OF_RANGE;
         return false;
       }
       staged.gfsk = wanted;  // the next TLV builds on what was asked; the chip rounds the whole set again
@@ -422,7 +422,7 @@ bool Dispatcher::stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool f
     }
     default:
       // Device-scope ids, the retired ids (spec §4: `antenna` and `fem_mode` are answered like any unknown id,
-      // and conformance check C11 holds the firmware to it) and every unknown id.
+      // and conformance check C5 holds the firmware to it) and every unknown id.
       code = ErrorCode::UNSUPPORTED;
       return false;
   }
@@ -466,7 +466,7 @@ void Dispatcher::apply_staged_(uint8_t seq, const codec::SetParams &body, const 
     // the echo is encoded after it, whose length grows with the TLV count.
     const CriticalSection section(platform_);
     if (!device && radios_.state(body.radio) == RadioState::TX) {
-      error_(seq, ErrorCode::BUSY, 0);  // checked last, so a bad TLV is reported whatever the radio is doing
+      error_(seq, ErrorCode::RADIO_BUSY, 0);  // checked last, so a bad TLV is reported whatever the radio is doing
       return;
     }
     if (staged.event_mask_touched)
@@ -526,7 +526,7 @@ void Dispatcher::run_(uint8_t type, uint8_t seq, const codec::RadioOnly &body) {
       const RadioState state = radios_.state(body.radio);
       // A command that waits (spec §2.2) has not taken effect: the radio is not yet where the host asked for.
       if (state == RadioState::TX || radios_.command_waiting(body.radio)) {
-        error_(seq, ErrorCode::BUSY, 0);
+        error_(seq, ErrorCode::RADIO_BUSY, 0);
         return;
       }
       if (state != RadioState::RX && state != RadioState::SCAN && state != RadioState::RECEIVING) {
@@ -549,7 +549,7 @@ void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::RxOn &body) {
     return;
   }
   if (!frequency_ok_(body.radio, body.freq_hz)) {
-    error_(seq, ErrorCode::PARAM_RANGE, bridle::field::rx_on::FREQ_HZ);
+    error_(seq, ErrorCode::OUT_OF_RANGE, bridle::field::rx_on::FREQ_HZ);
     return;
   }
   ack_(seq);  // before any retune the command defers, and before the events its effect may raise (spec §3)
@@ -564,16 +564,16 @@ void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::RxScan &body) 
     return;
   }
   if (body.dwell_us < SCAN_DWELL_MIN_US) {
-    error_(seq, ErrorCode::PARAM_RANGE, bridle::field::rx_scan::DWELL_US);
+    error_(seq, ErrorCode::OUT_OF_RANGE, bridle::field::rx_scan::DWELL_US);
     return;
   }
   if (body.num_freqs < 1 || body.num_freqs > SCAN_FREQS_MAX) {
-    error_(seq, ErrorCode::PARAM_RANGE, bridle::field::rx_scan::NUM_FREQS_HZ);
+    error_(seq, ErrorCode::OUT_OF_RANGE, bridle::field::rx_scan::NUM_FREQS_HZ);
     return;
   }
   for (uint8_t i = 0; i < body.num_freqs; i++) {
     if (!frequency_ok_(body.radio, body.freq(i))) {
-      error_(seq, ErrorCode::PARAM_RANGE, bridle::field::rx_scan::FREQS_HZ);
+      error_(seq, ErrorCode::OUT_OF_RANGE, bridle::field::rx_scan::FREQS_HZ);
       return;
     }
   }
@@ -597,7 +597,7 @@ bool Dispatcher::strobe_ok_(uint8_t radio, const codec::Strobe &s) const {
 }
 
 bool Dispatcher::at_time_ok_(uint8_t radio, const codec::Tx &tx) const {
-  const int32_t ahead_us = signed_diff_us(tx.t_main_us, platform_.now_us());
+  const int32_t ahead_us = signed_diff_us(tx.t_main_start_us, platform_.now_us());
   if (ahead_us < AT_TIME_MIN_US || ahead_us > AT_TIME_MAX_US)
     return false;
   if (!tx.has_strobe())
@@ -619,20 +619,20 @@ bool Dispatcher::check_tx_values_(uint8_t seq, uint8_t radio, const codec::Tx &t
   } else if (tx.has_strobe() && !strobe_ok_(radio, tx.strobe)) {
     bad_field = bridle::field::tx::STROBE;
   } else if (tx.at_time() && !at_time_ok_(radio, tx)) {
-    bad_field = bridle::field::tx::T_MAIN_US;
+    bad_field = bridle::field::tx::T_MAIN_START_US;
   } else if (tx.payload_len < 1) {
     bad_field = bridle::field::tx::LEN_PAYLOAD;
   }
   if (bad_field != 0) {
-    error_(seq, ErrorCode::PARAM_RANGE, bad_field);
+    error_(seq, ErrorCode::OUT_OF_RANGE, bad_field);
     return false;
   }
-  if (tx.payload_len > radios_.info(radio).max_payload) {
+  if (tx.payload_len > radios_.info(radio).max_payload_bytes) {
     error_(seq, ErrorCode::PAYLOAD_TOO_LONG, 0);
     return false;
   }
   if (radios_.state(radio) == RadioState::TX) {
-    error_(seq, ErrorCode::BUSY, 0);
+    error_(seq, ErrorCode::RADIO_BUSY, 0);
     return false;
   }
   return true;
@@ -643,7 +643,7 @@ void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::Tx &body) {
   if (body.has_strobe())
     needed |= bridle::radio_caps::STROBE;
   if (body.at_time())
-    needed |= bridle::radio_caps::SCHEDULED_TX;
+    needed |= bridle::radio_caps::AT_TIME;
   if (body.cca())
     needed |= bridle::radio_caps::CCA;
   if (!check_radio_(seq, body.radio, needed))

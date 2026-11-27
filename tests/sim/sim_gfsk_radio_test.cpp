@@ -32,19 +32,19 @@ using io868::BITRATE;
 using io868::CH1;
 using io868::CH2;
 using io868::CH3;
-using io868::RX_LEN;
+using io868::RX_CAPTURE_BYTES;
 const std::vector<uint8_t> &SYNC = io868::sync_word();
 
 /// The 48 bytes of an io frame: a recognisable ramp.
 std::vector<uint8_t> payload48() {
-  std::vector<uint8_t> out(RX_LEN);
+  std::vector<uint8_t> out(RX_CAPTURE_BYTES);
   for (size_t i = 0; i < out.size(); i++)
     out[i] = static_cast<uint8_t>(0xA0 + i);
   return out;
 }
 
 /// One radio on a clock and an air, set up as the io 868 MHz bridge: 38.4 kb/s, sync word 57 FD 99,
-/// `rx_len` 48, an 8-bit detector.
+/// `rx_capture_bytes` 48, an 8-bit detector.
 class SimGfskRadioTest : public ::testing::Test {
  public:
   SimClock clock;
@@ -75,7 +75,7 @@ TEST_F(SimGfskRadioTest, AdvertisesTheModelsDescriptor) {
   const hal::RadioInfo expected = m::radio_info();
   EXPECT_EQ(radio.info().caps, expected.caps);
   EXPECT_EQ(radio.info().ramp_up_us, expected.ramp_up_us);
-  EXPECT_EQ(radio.info().max_payload, expected.max_payload);
+  EXPECT_EQ(radio.info().max_payload_bytes, expected.max_payload_bytes);
   EXPECT_EQ(radio.info().max_preamble_bytes, expected.max_preamble_bytes);
 }
 
@@ -108,27 +108,28 @@ TEST_F(SimGfskRadioTest, AFrameOnTheListenedFrequencyIsDetectedMatchedAndCapture
   const uint32_t sync_end = 10000 + us(8 + 3);
   ASSERT_EQ(events.starts.size(), 1U);
   EXPECT_EQ(events.starts[0].first, sync_end);
-  EXPECT_EQ(events.starts[0].second, gfsk::rx_end_deadline_us(sync_end, RX_LEN, BITRATE, m::RX_END_MARGIN_US));
+  EXPECT_EQ(events.starts[0].second,
+            gfsk::rx_end_deadline_us(sync_end, RX_CAPTURE_BYTES, BITRATE, m::RX_END_MARGIN_US));
   ASSERT_EQ(events.ends.size(), 1U);
   EXPECT_EQ(events.ends[0].t_us, sync_end);
   EXPECT_EQ(events.ends[0].freq_hz, CH2);
   EXPECT_EQ(events.ends[0].bytes, payload48());
   EXPECT_EQ(events.ends[0].rssi_dbm, -60);
-  EXPECT_EQ(events.ends[0].crc, ::bridle::CrcState::NOT_CHECKED);
+  EXPECT_EQ(events.ends[0].fcs, ::bridle::FcsState::NOT_CHECKED);
 }
 
-TEST_F(SimGfskRadioTest, TheCaptureEndsRxLenBytesAfterTheSyncWordAndNotWhenTheFrameEnds) {
+TEST_F(SimGfskRadioTest, TheCaptureEndsRxCaptureBytesAfterTheSyncWordAndNotWhenTheFrameEnds) {
   radio.receive(CH2);
   send(CH2, 10000, 8, std::vector<uint8_t>(10, 0x11));  // a short frame: it ends 38 bytes early
   const uint32_t sync_end = 10000 + us(8 + 3);
-  clock.advance_to(sync_end + us(RX_LEN) - 1);
+  clock.advance_to(sync_end + us(RX_CAPTURE_BYTES) - 1);
   EXPECT_TRUE(events.ends.empty());
-  clock.advance_to(sync_end + us(RX_LEN));
+  clock.advance_to(sync_end + us(RX_CAPTURE_BYTES));
   ASSERT_EQ(events.ends.size(), 1U);
-  EXPECT_EQ(events.ends[0].bytes.size(), static_cast<size_t>(RX_LEN));
+  EXPECT_EQ(events.ends[0].bytes.size(), static_cast<size_t>(RX_CAPTURE_BYTES));
 }
 
-TEST_F(SimGfskRadioTest, AFrameShorterThanRxLenIsFollowedByDeterministicNoise) {
+TEST_F(SimGfskRadioTest, AFrameShorterThanRxCaptureBytesIsFollowedByDeterministicNoise) {
   radio.receive(CH2);
   const std::vector<uint8_t> payload(12, 0x5A);
   send(CH2, 10000, 8, payload);
@@ -136,7 +137,7 @@ TEST_F(SimGfskRadioTest, AFrameShorterThanRxLenIsFollowedByDeterministicNoise) {
   ASSERT_EQ(events.ends.size(), 1U);
   const auto &bytes = events.ends[0].bytes;
   EXPECT_EQ(std::vector<uint8_t>(bytes.begin(), bytes.begin() + 12), payload);
-  EXPECT_NE(std::vector<uint8_t>(bytes.begin() + 12, bytes.end()), std::vector<uint8_t>(RX_LEN - 12, 0x5A));
+  EXPECT_NE(std::vector<uint8_t>(bytes.begin() + 12, bytes.end()), std::vector<uint8_t>(RX_CAPTURE_BYTES - 12, 0x5A));
   // The noise is the air's: the same frame id and offsets give the same bytes on a second run.
   SimClock clock2;
   SimAir air2{clock2};
@@ -147,7 +148,7 @@ TEST_F(SimGfskRadioTest, AFrameShorterThanRxLenIsFollowedByDeterministicNoise) {
   wanted.bitrate_bps = BITRATE;
   std::copy(SYNC.begin(), SYNC.end(), wanted.sync_word);
   wanted.sync_len = 3;
-  wanted.rx_len = RX_LEN;
+  wanted.rx_capture_bytes = RX_CAPTURE_BYTES;
   hal::GfskConfig applied;
   ASSERT_TRUE(radio2.check_gfsk(wanted, applied));
   radio2.set_gfsk(applied);
@@ -158,7 +159,7 @@ TEST_F(SimGfskRadioTest, AFrameShorterThanRxLenIsFollowedByDeterministicNoise) {
   EXPECT_EQ(events2.ends[0].bytes, bytes);
 }
 
-TEST_F(SimGfskRadioTest, AFrameLongerThanRxLenIsCutAtRxLen) {
+TEST_F(SimGfskRadioTest, AFrameLongerThanRxCaptureBytesIsCutAtRxCaptureBytes) {
   radio.receive(CH2);
   std::vector<uint8_t> long_payload = payload48();
   long_payload.insert(long_payload.end(), 20, 0xEE);
@@ -201,7 +202,7 @@ TEST_F(SimGfskRadioTest, TuningInDuringThePreambleCatchesTheFrameIfEnoughPreambl
   radio.receive(CH2);  // 50 ms into the preamble
   clock.advance_to(400000);
   ASSERT_EQ(events.preambles.size(), 1U);
-  EXPECT_EQ(events.preambles[0], 60000U + m::RX_START_US + m::preamble_detect_us(8, BITRATE));
+  EXPECT_EQ(events.preambles[0], 60000U + m::RX_ON_LATENCY_US + m::preamble_detect_us(8, BITRATE));
   ASSERT_EQ(events.ends.size(), 1U);
   EXPECT_EQ(events.ends[0].bytes, payload48());
 }
@@ -249,7 +250,7 @@ TEST_F(SimGfskRadioTest, ADetectorLongerThanTheRemainingPreambleNeverFires) {
   wanted.bitrate_bps = BITRATE;
   std::copy(SYNC.begin(), SYNC.end(), wanted.sync_word);
   wanted.sync_len = 3;
-  wanted.rx_len = RX_LEN;
+  wanted.rx_capture_bytes = RX_CAPTURE_BYTES;
   wanted.preamble_detect_bits = 24;  // 625 µs of preamble; the frame has 8 bytes (1667 µs): fine
   hal::GfskConfig applied;
   ASSERT_TRUE(radio.check_gfsk(wanted, applied));
@@ -307,9 +308,9 @@ TEST_F(SimGfskRadioTest, ARssiRequestIsAnsweredAfterTheStartUpAndTheSettleWithTh
   send(CH2, 10000, 480, {}, {}, -55);
   radio.receive(CH2);
   radio.request_rssi();
-  clock.advance_to(m::RX_START_US + m::RSSI_SETTLE_US - 1);
+  clock.advance_to(m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US - 1);
   EXPECT_TRUE(events.readings.empty());
-  clock.advance_to(m::RX_START_US + m::RSSI_SETTLE_US);
+  clock.advance_to(m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US);
   EXPECT_EQ(events.readings, std::vector<int8_t>{SimAir::NOISE_FLOOR_DBM});
   clock.advance_to(20000);
   radio.request_rssi();  // long since listening: answered inside the call, with the level of now
@@ -322,9 +323,9 @@ TEST_F(SimGfskRadioTest, ARssiRequestRightAfterARetuneWaitsAndReadsTheNewFrequen
   clock.advance_to(20000);
   radio.receive(CH3);
   radio.request_rssi();
-  clock.advance_to(20000 + m::RX_START_US + m::RSSI_SETTLE_US - 1);
+  clock.advance_to(20000 + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US - 1);
   EXPECT_TRUE(events.readings.empty());
-  clock.advance_to(20000 + m::RX_START_US + m::RSSI_SETTLE_US);
+  clock.advance_to(20000 + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US);
   EXPECT_EQ(events.readings, std::vector<int8_t>{-55});
 }
 
@@ -423,7 +424,7 @@ TEST_F(SimGfskRadioTest, TheChannelCheckOnAQuietChannelDelaysTheStartByTheSettle
   ASSERT_EQ(air.device_frames().size(), 1U);
   // The reading comes after the settle, and the PA needs its ramp after it: inside the spec's 1 ms.
   const uint64_t start = air.device_frames()[0].start_us;
-  EXPECT_EQ(start, static_cast<uint64_t>(m::RX_START_US + m::RSSI_SETTLE_US + m::RAMP_UP_US));
+  EXPECT_EQ(start, static_cast<uint64_t>(m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US + m::RAMP_UP_US));
   EXPECT_LE(start, 1000U);
   EXPECT_EQ(events.done[0].first, start);  // tx_done reports the actual start
 }

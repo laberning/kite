@@ -30,7 +30,7 @@ static constexpr uint16_t SCAN_DWELL_MIN_US = 200;
 /// list, whose dwell is a full one.
 ///
 /// The scan does not touch the radio itself. The owner supplies a Listener, tunes the chip when
-/// told to hop, and reports the frame ends that start a hold (`rx`, or `rx_abort` not caused by a
+/// told to hop, and reports the frame ends that start a hold (`rx_frame`, or `rx_abort` not caused by a
 /// `tx`; `tx`, `rx_on` and `idle` end the scan altogether).
 ///
 /// Runs in the main loop's critical section and in the timer's interrupt; not thread-safe.

@@ -86,7 +86,7 @@ reset and drag the file onto the drive that appears in Windows Explorer.
 
 ## Firmware on the bench
 
-A change to a port's radio code is not done until C15 and C20 have run on hardware; the simulator and the host
+A change to a port's radio code is not done until Q8 and Q10 have run on hardware; the simulator and the host
 tests never execute port code ([Testing](testing.md#what-checks-what)).
 
 The boards run the same firmware; only `src/boards/<board>.h` differs. The fourth environment,
@@ -222,12 +222,12 @@ git tag v0.6.0 && git push origin v0.6.0
 
 ## The Bridle release
 
-`src/bridle/bridle_enums.h` and `tests/bridle/` (the vectors and scenarios headers) are the generated headers of one
+`src/bridle/bridle_protocol.h` and `tests/bridle/` (the vectors and scenarios headers) are the generated headers of one
 [Bridle](https://github.com/laberning/bridle) release, and `BRIDLE_VERSION` names its tag, the protocol version, its commit and the hash
 of every file. Take a newer release with
 
 ```bash
-scripts/bridle-update.sh bridle-v0.8.0      # or: --dist DIR for the `dist/` of a local `make release`
+scripts/bridle-update.sh bridle-v0.9.0      # or: --dist DIR for the `dist/` of a local `make release`
 ```
 
 It checks every file against the release's `SHA256SUMS`, writes the headers and `BRIDLE_VERSION`, and pins the
@@ -235,7 +235,7 @@ release's Python wheel in `scripts/requirements-dev.txt`; commit the result on i
 
 - `make bridle-check` fails when a header differs from the hash `BRIDLE_VERSION` names, the wheel pin does not
   match it, or its `protocol=` differs from the header's `PROTO_MAJOR.PROTO_MINOR`. The headers are generated, so `make format` and clang-tidy leave them alone.
-- `scripts/bridle-update.sh --verify bridle-v0.8.0` downloads a release and compares it with what is pinned.
+- `scripts/bridle-update.sh --verify bridle-v0.9.0` downloads a release and compares it with what is pinned.
 - `make tools` installs the pinned wheel into `build/tools/venv/`: the conformance runner, the session tools and the
   bench scripts import it. `BRIDLE_WHEEL=<wheel>` installs a local build or a download of the same file instead (the hash must match); without it, a sibling `../bridle/dist/` wheel with the pinned hash is used.
   While the Bridle repository is private the pinned URL needs credentials: download the wheel with
@@ -253,7 +253,7 @@ between it and its peers. It is the code that ships in the firmware, and nothing
 that qualify the simulator are the ones that will qualify a board.
 
 The simulator has no interface of its own. A program drives it over the control channel of the spec
-([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
+([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
 of this repository is the spec's conformance runner. Run the simulator by hand only to look at its
 output:
 
@@ -262,7 +262,7 @@ build/tools/venv/bin/bridle-conformance --sim build/sim/kite-sim --trace build/s
 ```
 
 `--trace FILE` records every message of the first link in the trace format of spec §12.1. It is
-built with development log levels (`KITE_LOG_LEVEL` 4), so check C16 has logs to drop; the unit
+built with development log levels (`KITE_LOG_LEVEL` 4), so check C8 has logs to drop; the unit
 tests and the firmware keep the release level.
 
 `make conformance-sim` runs the runner with `--expect tests/conformance_sim_expected.txt`, which

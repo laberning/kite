@@ -35,6 +35,6 @@ adapter's pause inside a frame does not split it.
 - A run at a lower rate says nothing about 1 Mbaud timing, which still needs a peer that sends it. The bench record
   says which rate each run used.
 - A host that receives with the 802.15.4 radio needs 460800 baud or more (spec §2.1): another controller's wake
-  train puts a frame on the air every millisecond, and at 230400 baud its `frame_start` and `rx` events take
+  train puts a frame on the air every millisecond, and at 230400 baud its `rx_start` and `rx_frame` events take
   longer than that, so the event queue overflows. 115200 and 230400 stay for a host that uses only the
   `gfsk_raw` radio.

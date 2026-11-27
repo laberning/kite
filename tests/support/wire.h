@@ -16,13 +16,13 @@
 
 namespace kite::test {
 
-/// The strobe of the io 2.4 GHz long wake-up train as spec vector `tx_io_wake_strobe` has it: its count, period,
+/// The strobe of the io 2.4 GHz long wake-up train as spec vector `tx_io2g4_wake_strobe` has it: its count, period,
 /// main gap and counter fields. The template is not set: it would point into the vector's body.
 inline codec::Strobe io_long_strobe() {
   codec::Tx tx;
-  const std::vector<uint8_t> body = vector_body("tx_io_wake_strobe");
+  const std::vector<uint8_t> body = vector_body("tx_io2g4_wake_strobe");
   if (!codec::decode(body.data(), body.size(), tx) || !tx.has_strobe()) {
-    ADD_FAILURE() << "vector tx_io_wake_strobe does not decode as a tx with a strobe";
+    ADD_FAILURE() << "vector tx_io2g4_wake_strobe does not decode as a tx with a strobe";
     return {};
   }
   codec::Strobe s = tx.strobe;
@@ -59,7 +59,7 @@ inline codec::Strobe fractional_period_strobe(uint16_t count, const uint8_t *fra
 /// One message read back from a link's byte stream.
 struct Wire {
   uint8_t msg_type{0};        ///< The message type.
-  uint8_t seq{0};             ///< The event counter (co-processor -> host) or command id.
+  uint8_t seq{0};             ///< The message counter (co-processor -> host) or command id.
   std::vector<uint8_t> body;  ///< The body bytes.
 };
 

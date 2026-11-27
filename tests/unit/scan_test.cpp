@@ -33,7 +33,7 @@ class ScanTest : public ::testing::Test, public Scan::Listener {
   [[nodiscard]] bool reading_open() const override { return reading; }
   void scan_hop(uint32_t freq_hz) override { hops.push_back(freq_hz); }
 
-  /// Configures and begins the io scan (spec vector `rx_scan_io_idle`: three channels, 1 ms dwell)
+  /// Configures and begins the io scan (spec vector `rx_scan_io2g4_idle`: three channels, 1 ms dwell)
   /// with @p hold_us. @return the first frequency.
   uint32_t begin(uint16_t hold_us = 2500, std::vector<uint32_t> freqs = {F0, F1, F2}, uint16_t dwell_us = 1000) {
     std::vector<uint8_t> bytes;

@@ -28,12 +28,12 @@ static constexpr uint32_t SYNC_TIMEOUT_MAX_US = 1100000;
 /// The params of a radio the dispatcher may not accept before they are set (spec §4 "Required"), as
 /// bits of `RadioConfig::gfsk_set`.
 namespace required {
-static constexpr uint8_t BITRATE = 1U << 0;    ///< `bitrate_bps`.
-static constexpr uint8_t FDEV = 1U << 1;       ///< `fdev_hz`.
-static constexpr uint8_t SYNC_WORD = 1U << 2;  ///< `sync_word`.
-static constexpr uint8_t RX_LEN = 1U << 3;     ///< `rx_len`.
+static constexpr uint8_t BITRATE = 1U << 0;           ///< `bitrate_bps`.
+static constexpr uint8_t FDEV = 1U << 1;              ///< `fdev_hz`.
+static constexpr uint8_t SYNC_WORD = 1U << 2;         ///< `sync_word`.
+static constexpr uint8_t RX_CAPTURE_BYTES = 1U << 3;  ///< `rx_capture_bytes`.
 /// Every required param.
-static constexpr uint8_t ALL = BITRATE | FDEV | SYNC_WORD | RX_LEN;
+static constexpr uint8_t ALL = BITRATE | FDEV | SYNC_WORD | RX_CAPTURE_BYTES;
 }  // namespace required
 
 /// Air time of @p bytes bytes at @p bitrate_bps, in µs rounded to the nearest (64-bit: a
@@ -52,12 +52,13 @@ constexpr uint32_t airtime_us(uint32_t preamble_bytes, uint32_t sync_bytes, uint
   return bytes_us(preamble_bytes + sync_bytes + payload_bytes, bitrate_bps);
 }
 
-/// When a frame whose sync word ended at @p sync_end_us and which captures @p rx_len bytes after it
+/// When a frame whose sync word ended at @p sync_end_us and which captures @p rx_capture_bytes bytes after it
 /// must have ended, given @p margin_us of slack for the radio's end-of-frame signal to be seen: a
 /// reception still open after this is aborted. The margin belongs to the chip and its port (how late
 /// the end is serviced), not to the profile, so the caller names it.
-constexpr uint32_t rx_end_deadline_us(uint32_t sync_end_us, uint8_t rx_len, uint32_t bitrate_bps, uint32_t margin_us) {
-  return sync_end_us + bytes_us(rx_len, bitrate_bps) + margin_us;
+constexpr uint32_t rx_end_deadline_us(uint32_t sync_end_us, uint8_t rx_capture_bytes, uint32_t bitrate_bps,
+                                      uint32_t margin_us) {
+  return sync_end_us + bytes_us(rx_capture_bytes, bitrate_bps) + margin_us;
 }
 
 /// True when @p bits is a `preamble_detect_bits` the profile allows: 8, 16, 24 or 32.

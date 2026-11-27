@@ -27,7 +27,7 @@ namespace hal = kite::hal;
 constexpr uint32_t CH20 = 2450000000U;
 constexpr uint32_t SLOT_AIR_US = 352;  ///< A 3-byte template on air: (4+1+1+3+2) * 32 µs.
 
-/// The spec's long wake-up train (vector `tx_io_wake_strobe`): its values are read from the vector, so the tests
+/// The spec's long wake-up train (vector `tx_io2g4_wake_strobe`): its values are read from the vector, so the tests
 /// below follow it.
 const codec::Strobe &long_train() {
   static const codec::Strobe train = kite::test::io_long_strobe();
@@ -50,7 +50,7 @@ class StrobeTest : public ::testing::Test {
   std::vector<uint8_t> tmpl{0, 0, 0};
   std::vector<uint8_t> payload{1, 0x69, 0x6F, 0x0A, 0x00, 0xFE, 0xDC, 0xBA, 0x12, 0x34, 0x56, 0x00, 0x01, 0x03};
 
-  /// The strobe of the io wake-up train (spec vector `tx_io_wake_strobe`) with @p count frames.
+  /// The strobe of the io wake-up train (spec vector `tx_io2g4_wake_strobe`) with @p count frames.
   codec::Strobe io_strobe(uint16_t count) {
     return kite::test::io_strobe(count, tmpl.data(), static_cast<uint8_t>(tmpl.size()));
   }
@@ -117,7 +117,7 @@ void start_vector(StrobeTest &t, const char *name) {
 }
 
 TEST_F(StrobeTest, VectorLongWakeTrainCountsDown509To0ThenSendsTheMainFrame) {
-  start_vector(*this, "tx_io_wake_strobe");
+  start_vector(*this, "tx_io2g4_wake_strobe");
   ASSERT_EQ(long_count(), 510U);
   ASSERT_EQ(chip.transmissions_.size(), 511U);  // 510 strobe frames and the main frame
   for (size_t k = 0; k < 510; k++) {
@@ -131,14 +131,14 @@ TEST_F(StrobeTest, VectorLongWakeTrainCountsDown509To0ThenSendsTheMainFrame) {
 }
 
 TEST_F(StrobeTest, VectorLongWakeTrainHasTheMeasuredTiming) {
-  start_vector(*this, "tx_io_wake_strobe");
+  start_vector(*this, "tx_io2g4_wake_strobe");
   for (size_t k = 1; k < 510; k++)
     EXPECT_EQ(start_of(k) - start_of(k - 1), 1000U) << "slot " << k;  // one frame per 1000 µs
   EXPECT_EQ(start_of(510) - start_of(509), 1036U);                    // the main frame 1036 µs after the last one
 }
 
 TEST_F(StrobeTest, VectorShortWakeTrainCountsDown7To0) {
-  start_vector(*this, "tx_io_short_wake_strobe");
+  start_vector(*this, "tx_io2g4_short_wake_strobe");
   ASSERT_EQ(chip.transmissions_.size(), 9U);
   for (size_t k = 0; k < 8; k++)
     EXPECT_EQ(counter_of(k), 7 - k) << "slot " << k;

@@ -17,7 +17,7 @@ The ESP32 and the co-processor talk the Bridle protocol over a UART, or a PC tal
 decides what to send and when; the firmware turns that into precisely timed radio operations and reports
 what it hears with the time it heard it.
 
-**Status.** The firmware implements every Bridle command and event of protocol 0.5 for both radios and passes
+**Status.** The firmware implements every Bridle command and event of protocol 0.9 for both radios and passes
 the spec's conformance checks on a simulator. The 2.4 GHz conformance checks have been repeated on boards
 under 0.5; the 868 MHz radio's transmit bytes and timing, receive, clear-channel check and false preambles
 were measured under protocol 0.4 and have not been repeated. [Testing](docs/testing.md) says what was run and
@@ -27,7 +27,7 @@ what each result was. Kite has not been validated against a real receiver or a r
 
 | Part | Where | What it is |
 |---|---|---|
-| Bridle release | [`src/bridle/`](src/bridle/), [`tests/bridle/`](tests/bridle/), [`BRIDLE_VERSION`](BRIDLE_VERSION) | The generated headers of the Bridle release the firmware implements ([specification](https://github.com/laberning/bridle/blob/bridle-v0.6.0/README.md)); `BRIDLE_VERSION` names the tag, the commit and the hashes |
+| Bridle release | [`src/bridle/`](src/bridle/), [`tests/bridle/`](tests/bridle/), [`BRIDLE_VERSION`](BRIDLE_VERSION) | The generated headers of the Bridle release the firmware implements ([specification](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md)); `BRIDLE_VERSION` names the tag, the commit and the hashes |
 | Codec | [`src/core/codec/`](src/core/codec/) | COBS, CRC-16/KERMIT, framing, every message body; passes every spec vector, both ways |
 | Core | [`src/core/`](src/core/) | Command dispatcher, event queue, host links, timers, strobe, idle scan and one state machine per radio; portable C++17 |
 | Chip models and ports | [`src/models/`](src/models/), [`src/ports/`](src/ports/) | What each chip advertises and how long it takes, and the nRF52840 and SX1262 implementations of the hardware interfaces |

@@ -268,7 +268,7 @@ TEST_F(ControlTest, AdvanceWithStopEndsAtTheFirstMessage) {
   listen(*this);
   control.handle(R"(air {"freq_hz":2425000000,"t_us":3000,"psdu_hex":"01696f0a00fedcba123456000103"})");
   const auto reply = control.handle("advance 100000 stop");
-  // The frame ends at 3000 + 160 + 17 * 32 = 3704, and the rx is written then: nothing later runs.
+  // The frame ends at 3000 + 160 + 17 * 32 = 3704, and the rx_frame is written then: nothing later runs.
   const auto frames = starting(reply, "frame 0 ");
   ASSERT_EQ(frames.size(), 1U) << joined(reply);
   EXPECT_EQ(frames[0].rfind("frame 0 3704 ", 0), 0U) << frames[0];

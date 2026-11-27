@@ -18,17 +18,17 @@ namespace kite::core {
 
 /// The id of the development-build radio param `test_fcs_xor` (spec §4 leaves 0x80..0xFF to vendors):
 /// two bytes, little-endian; the FCS of the next frame the radio transmits is XORed with the value,
-/// then the param is back to 0. Conformance check C3 needs a frame with a bad FCS, which a radio with
+/// then the param is back to 0. Conformance check Q2 needs a frame with a bad FCS, which a radio with
 /// a hardware FCS cannot send on its own. A release build answers it `unsupported`.
 static constexpr uint8_t DEV_PARAM_TEST_FCS_XOR = 0x80;
 
 /// @brief What the composition root tells `ready` about this build.
 struct DeviceInfo {
-  const char *fw_version{""};                     ///< The `fw_version` info TLV (ASCII), e.g. from `git describe`.
-  const char *board{""};                          ///< The `board` info TLV (ASCII); empty omits it.
-  bridle::ChipId chip{bridle::ChipId::NRF52840};  ///< `ready.chip_id`: the MCU that runs the firmware.
-  uint32_t caps{0};                               ///< `bridle::device_caps` bits.
-  bool dev_params{false};                         ///< A development build: DEV_PARAM_TEST_FCS_XOR is accepted.
+  const char *fw_version{""};                 ///< The `fw_version` info TLV (ASCII), e.g. from `git describe`.
+  const char *board{""};                      ///< The `board` info TLV (ASCII); empty omits it.
+  bridle::Chip chip{bridle::Chip::NRF52840};  ///< `ready.mcu`: the MCU that runs the firmware.
+  uint32_t caps{0};                           ///< `bridle::device_caps` bits.
+  bool dev_params{false};                     ///< A development build: DEV_PARAM_TEST_FCS_XOR is accepted.
 };
 
 /// How long a pending reboot waits, in ms, for the queued replies to leave a link that takes bytes: for the
@@ -47,23 +47,23 @@ static constexpr uint32_t REBOOT_DRAIN_MAX_MS = 200;
 /// @brief Turns validated host commands into calls on the core, and answers the rest.
 ///
 /// **Check order** (spec §2.2), answering only the first failure: a known host `msg_type`
-/// (`unknown_type`), the body layout (`bad_length`, the codec's decode), the radio index
+/// (`unknown_type`), the body layout (`malformed`, the codec's decode), the radio index
 /// (`no_such_radio`), the capability the command needs (`unsupported`), the radio's configuration
-/// (`not_configured`), then the values (`param_range`, `payload_too_long`, `busy`, `not_receiving`).
+/// (`not_configured`), then the values (`out_of_range`, `payload_too_long`, `radio_busy`, `not_receiving`).
 ///
 /// **set_params is atomic.** Every TLV is judged, in order, against a staged copy of the radio's
-/// params (so a TLV sees what the ones before it set), `unsupported` before `param_range`. The first
+/// params (so a TLV sees what the ones before it set), `unsupported` before `out_of_range`. The first
 /// failing TLV is named in one `error` and nothing changes; otherwise a radio that is transmitting
-/// answers `busy` (detail 0), and a radio that is not takes every value in one critical section and
+/// answers `radio_busy` (detail 0), and a radio that is not takes every value in one critical section and
 /// answers one `params_ack`. `phy_profile` must be the first TLV when it is present.
 ///
 /// **gfsk_raw params.** Each TLV is checked against spec §4 (value ranges, `preamble_detect_bits`
-/// fewer than the sync word has, `rx_len` within `max_payload`) and then offered to the radio's port,
+/// fewer than the sync word has, `rx_capture_bytes` within `max_payload_bytes`) and then offered to the radio's port,
 /// which says whether the chip can do it, including what it must program later; both answer
-/// `param_range`. A radio whose profile is not `gfsk_raw` answers `unsupported`, as for any param of
+/// `out_of_range`. A radio whose profile is not `gfsk_raw` answers `unsupported`, as for any param of
 /// another profile. `params_ack` echoes each value, `rx_bw_hz` as the chip applies it.
 ///
-/// **Details.** `param_range` names the field: the TLV id for `set_params`, otherwise the position
+/// **Details.** `out_of_range` names the field: the TLV id for `set_params`, otherwise the position
 /// of the field in the command's `seq` list in `bridle.ksy` (0-based, `bridle::field`).
 /// `unsupported` names the capability by its bit position, or the TLV id.
 ///
@@ -161,14 +161,14 @@ class Dispatcher : public CommandHandler {
   [[nodiscard]] bool stage_radio_param_(uint8_t radio, const codec::Tlv &tlv, bool first, StagedRadio &staged,
                                         bridle::ErrorCode &code) const;
   /// Applies the staged values of a `set_params` that passed every check, in one critical section, and
-  /// queues its `params_ack`; a radio that transmits answers `busy` instead and changes nothing.
+  /// queues its `params_ack`; a radio that transmits answers `radio_busy` instead and changes nothing.
   void apply_staged_(uint8_t seq, const codec::SetParams &body, const StagedRadio &staged);
   /// The profile params are judged against while staging: the staged `phy_profile`, else the radio's.
   [[nodiscard]] bridle::PhyProfile staged_profile_(uint8_t radio, const StagedRadio &staged) const;
   /// Reads the value of @p tlv, a `gfsk_raw` param of @p radio, into @p params and checks its range
   /// (spec §4). @return false when the length or the value is wrong.
   bool parse_gfsk_param_(uint8_t radio, const codec::Tlv &tlv, GfskParams &params) const;
-  /// Checks the values of a `tx` in the spec's order (`param_range`, `payload_too_long`, `busy`),
+  /// Checks the values of a `tx` in the spec's order (`out_of_range`, `payload_too_long`, `radio_busy`),
   /// answering the first failure. @return true if the `tx` may go on.
   bool check_tx_values_(uint8_t seq, uint8_t radio, const codec::Tx &tx);
   /// True when the strobe of a `tx` is inside every limit of spec §5.

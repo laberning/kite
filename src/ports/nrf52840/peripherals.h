@@ -77,7 +77,7 @@ static constexpr uint32_t READ = 0;   ///< Software capture: `now_us()` latches 
 static constexpr uint32_t ALARM = 1;  ///< Compare: the core's single alarm (`PlatformHal::call_at`).
 static constexpr uint32_t TX_START =
     2;  ///< Compare: TXEN of a timed transmission, and in a clear-channel check the RSSI sample start before it.
-static constexpr uint32_t SYNC = 3;  ///< Capture on the radio's ADDRESS event: the SFD end of a frame, for `rx.t_us`.
+static constexpr uint32_t SYNC = 3;  ///< Capture on the radio's ADDRESS event: a frame's SFD end, `rx_frame.t_sync_us`.
 static constexpr uint32_t PHY_END =
     4;  ///< Capture on the radio's PHYEND event: the last bit of a frame on air, for `tx_done`.
 static constexpr uint32_t CCA_RXEN = 5;  ///< Compare: RXEN of the receiver of a clear-channel check.

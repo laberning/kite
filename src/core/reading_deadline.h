@@ -5,7 +5,7 @@
 /// comes within the profile's bound, and a radio that cannot take a reading answers `error(radio_fault)`).
 /// @ingroup kite_core
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 
 #include <cstdint>
 
@@ -13,14 +13,14 @@ namespace kite::core::reading {
 
 /// True while the bound figures below are stand-ins rather than the specification's. A release image is refused while
 /// this is true (`scripts/release_files.py` reads this line), so a stand-in never ships. The figures below are the
-/// release's `RSSI_REPLY_US`, so it is false.
+/// release's `GET_RSSI_REPLY_US`, so it is false.
 static constexpr bool BOUNDS_ARE_PLACEHOLDERS = false;
 
 /// The `get_rssi` reply bound of the 802.15.4 profile, in µs: the command's last byte in to the reply queued (spec §4
-/// table, generated as `RSSI_REPLY_US`).
-static constexpr uint32_t BOUND_802154_US = bridle::profile_ieee802154_oqpsk_250k::RSSI_REPLY_US;
-/// The `get_rssi` reply bound of the `gfsk_raw` profile, in µs (spec §4 table, generated as `RSSI_REPLY_US`).
-static constexpr uint32_t BOUND_GFSK_US = bridle::profile_gfsk_raw::RSSI_REPLY_US;
+/// table, generated as `GET_RSSI_REPLY_US`).
+static constexpr uint32_t BOUND_802154_US = bridle::profile_ieee802154_oqpsk_250k::GET_RSSI_REPLY_US;
+/// The `get_rssi` reply bound of the `gfsk_raw` profile, in µs (spec §4 table, generated as `GET_RSSI_REPLY_US`).
+static constexpr uint32_t BOUND_GFSK_US = bridle::profile_gfsk_raw::GET_RSSI_REPLY_US;
 
 /// What the core adds before it gives up on a reading, in µs. The bound is the specification's (measured maximum
 /// on the bench plus its own margin); the margin here is for what a bench run may not have met at its worst: a reading

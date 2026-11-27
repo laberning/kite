@@ -32,7 +32,7 @@ send the radio passes through its disable states first, where a sample would ret
 - **Replies keep their order.** While a reading is open the dispatcher takes no further command from the link
   (`CommandHandler::ready_for_command()`), so no reply overtakes it (Bridle §2.2).
 - **The SX1262 port stores the request like its other intents** and reads `GetRssiInst` from `poll()` once the receiver has
-  listened for `RX_START_US + RSSI_SETTLE_US` after `SetRx`, and not before the post-transmission settle after a send.
+  listened for `RX_ON_LATENCY_US + RSSI_SETTLE_US` after `SetRx`, and not before the post-transmission settle after a send.
   It keeps no reading between requests, and reads also while a frame is arriving. The settle figures stay in the model.
 - **The nRF52840 port stores the request too** and takes the sample once the receiver has listened on the commanded
   frequency for `RSSI_LISTEN_US` (the disable and the ramp-up) plus `RSSI_SETTLE_US`, counted from the moment the
@@ -53,9 +53,9 @@ send the radio passes through its disable states first, where a sample would ret
   nor interrupts a frame there (Bridle §3.1).
 - **The core gives up on a reading that stays open.** After the profile's bound plus the time the port needs for a reading
   plus a margin (`reading_deadline.h`) the `get_rssi` is answered `error(radio_fault)` and the radio is idle, so a port
-  that never answers cannot hold the link. The bounds in that header are the release's `RSSI_REPLY_US` per profile, and the
+  that never answers cannot hold the link. The bounds in that header are the release's `GET_RSSI_REPLY_US` per profile, and the
   release check (`scripts/release_files.py`) refuses an image while a flag in that header marks them as stand-ins.
-- **`get_rssi` is answered `busy` while a command waits** behind a frame or a transmission, and the core keeps the waiting
+- **`get_rssi` is answered `radio_busy` while a command waits** behind a frame or a transmission, and the core keeps the waiting
   command until it takes effect (Bridle §2.2).
 - **The reply is measured on the co-processor's own clock** by a build with `KITE_RSSI_PROBE`, which logs the span to the
   reply being queued from the main-loop pass that took the command and from the pass before it; the second bounds

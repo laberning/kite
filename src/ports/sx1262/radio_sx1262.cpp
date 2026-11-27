@@ -58,7 +58,7 @@ constexpr uint8_t TIMEOUT_NONE = 0x00;        ///< A zero timeout (`SetTx`): unt
 constexpr uint8_t TIMEOUT_CONTINUOUS = 0xFF;  ///< Each byte of the `SetRx` timeout for continuous receive.
 constexpr uint8_t BUFFER_OFFSET = 0x00;       ///< Where the TX and the RX buffer begin in the chip's 256 bytes.
 /// Bytes of the longest command frame: `WriteBuffer` or `ReadBuffer` with a full payload and its header.
-constexpr size_t MAX_FRAME = m::MAX_PAYLOAD + 3;
+constexpr size_t MAX_FRAME = m::MAX_PAYLOAD_BYTES + 3;
 /// The TCXO start-up delays the start-up tries, in ms, until the calibration leaves no device error.
 constexpr uint32_t TCXO_DELAYS_MS[] = {5, 10, 50};
 /// The chip's timer units of the `SetDio3AsTcxoCtrl` delay: 15.625 µs, so 64 per ms.
@@ -265,12 +265,13 @@ bool RadioSx1262::tune_(uint32_t freq_hz) {
 bool RadioSx1262::apply_modem_() {
   if (!modem_dirty_ && !packet_dirty_)
     return true;
-  if (config_.bitrate_bps == 0 || config_.sync_len == 0 || config_.rx_len == 0)
+  if (config_.bitrate_bps == 0 || config_.sync_len == 0 || config_.rx_capture_bytes == 0)
     return true;  // not set yet: the core does not receive or transmit before it is
   uint8_t modulation_params[m::MODULATION_PARAMS_BYTES];
   uint8_t packet_params[m::PACKET_PARAMS_BYTES];
   if (!m::modulation_params(config_, modulation_params) ||
-      !m::packet_params(config_, bridle::profile_gfsk_raw::STANDARD_PREAMBLE_BYTES, config_.rx_len, packet_params)) {
+      !m::packet_params(config_, bridle::profile_gfsk_raw::STANDARD_PREAMBLE_BYTES, config_.rx_capture_bytes,
+                        packet_params)) {
     fault_(fault::BAD_PARAMS);
     return false;
   }
@@ -301,7 +302,8 @@ bool RadioSx1262::enter_rx_(uint32_t freq_hz) {
     return false;
   mode_ = Mode::RX;
   in_frame_ = false;
-  rssi_due_us_ = platform_.now_us() + m::RX_START_US + m::RSSI_SETTLE_US;  // the chip listens, and its RSSI is settled
+  rssi_due_us_ =
+      platform_.now_us() + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;  // the chip listens, and its RSSI is settled
   return true;
 }
 
@@ -309,7 +311,7 @@ bool RadioSx1262::start_cca_() {
   if (!enter_rx_(tx_.request.freq_hz))
     return false;
   mode_ = Mode::CCA;
-  cca_due_us_ = platform_.now_us() + m::RX_START_US + m::RSSI_SETTLE_US;
+  cca_due_us_ = platform_.now_us() + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;
   return true;
 }
 
@@ -414,7 +416,7 @@ void RadioSx1262::handle_edge_(uint32_t t_us) {
   }
   // DIO1 rose at the first of the bits: a later one has no edge of its own, so its time is derived.
   if (sync || (done && !in_frame_)) {
-    const uint32_t capture_us = core::gfsk::bytes_us(config_.rx_len, config_.bitrate_bps);
+    const uint32_t capture_us = core::gfsk::bytes_us(config_.rx_capture_bytes, config_.bitrate_bps);
     if (done) {
       sync_us_ = t_us - capture_us;  // the edge is the end of the capture
     } else if (preamble) {
@@ -424,7 +426,7 @@ void RadioSx1262::handle_edge_(uint32_t t_us) {
     }
     in_frame_ = true;
     const uint32_t deadline =
-        core::gfsk::rx_end_deadline_us(sync_us_, config_.rx_len, config_.bitrate_bps, m::RX_END_MARGIN_US);
+        core::gfsk::rx_end_deadline_us(sync_us_, config_.rx_capture_bytes, config_.bitrate_bps, m::RX_END_MARGIN_US);
     // No length field on gfsk_raw: the core's rx_min_psdu never applies.
     to_core_([&](hal::CoreEvents &events) { events.on_frame_start(index_, sync_us_, deadline, 0); });
   }
@@ -442,21 +444,21 @@ void RadioSx1262::read_frame_(uint32_t sync_us, uint32_t end_us, bool has_end) {
   const uint8_t start = status_reply[3];  // where the chip put the payload
   uint8_t read[MAX_FRAME] = {OP_READ_BUFFER, start, NOP};
   uint8_t data[MAX_FRAME] = {};
-  if (!command_(read, 3U + config_.rx_len, data))
+  if (!command_(read, 3U + config_.rx_capture_bytes, data))
     return;
   const uint8_t packet[] = {OP_GET_PACKET_STATUS, NOP, NOP, NOP, NOP};
   uint8_t packet_reply[sizeof(packet)] = {};
   if (!command_(packet, sizeof(packet), packet_reply))
     return;
   hal::RxFrame frame;
-  frame.t_us = sync_us;
+  frame.t_sync_us = sync_us;
   frame.end_us = end_us;
   frame.has_end = has_end;
   frame.freq_hz = freq_hz_;
   frame.psdu = data + 3;
-  frame.len = config_.rx_len;
+  frame.len = config_.rx_capture_bytes;
   frame.rssi_dbm = static_cast<int8_t>(-static_cast<int>(packet_reply[3]) / RSSI_HALF_DB);  // RssiSync
-  frame.crc = bridle::CrcState::NOT_CHECKED;
+  frame.fcs = bridle::FcsState::NOT_CHECKED;
   in_frame_ = false;
   // The chip fell back to standby at RxDone: listen again before the core hears of the frame, which it
   // answers by waiting for the next one, not by calling receive().

@@ -15,7 +15,7 @@ using namespace kite::core;
 namespace codec = kite::codec;
 using ::bridle::MsgType;
 
-constexpr uint8_t RX = static_cast<uint8_t>(MsgType::RX);
+constexpr uint8_t RX = static_cast<uint8_t>(MsgType::RX_FRAME);
 constexpr uint8_t LOG = static_cast<uint8_t>(MsgType::LOG);
 constexpr uint8_t ERROR = static_cast<uint8_t>(MsgType::ERROR);
 constexpr uint8_t RX_OVERFLOW = static_cast<uint8_t>(MsgType::RX_OVERFLOW);
@@ -28,7 +28,7 @@ class EventQueueTest : public ::testing::Test {
   /// Pushes one event whose first body byte is @p id, so order is visible when popping.
   EventQueue::Push push(uint8_t type, uint8_t id) { return queue.push_event(type, &id, 1); }
 
-  /// Pushes @p n `rx` events with ids 0..n-1.
+  /// Pushes @p n `rx_frame` events with ids 0..n-1.
   void fill_rx(size_t n) {
     for (size_t i = 0; i < n; i++)
       ASSERT_EQ(push(RX, static_cast<uint8_t>(i)), EventQueue::Push::QUEUED);
@@ -116,7 +116,7 @@ TEST_F(EventQueueTest, AnEmptyQueueKeepsTheAdvertisedNumberOfEvents) {
   size_t queued = 0;
   while (push(RX, 0) == EventQueue::Push::QUEUED)
     queued++;
-  EXPECT_EQ(queued, EVENT_CAPACITY) << "rx_queue_depth, as `ready` reports it";
+  EXPECT_EQ(queued, EVENT_CAPACITY) << "event_queue_depth, as `ready` reports it";
 }
 
 TEST_F(EventQueueTest, PoppingMakesRoomForAnEventOnlyOnceTheQueueIsBelowTheEventCapacity) {
@@ -211,7 +211,7 @@ TEST_F(EventQueueTest, NewestRxIsDroppedWhenNoLogIsQueued) {
 
 TEST_F(EventQueueTest, OtherFrameEventsAreDroppedLikeRx) {
   fill_rx(EVENT_CAPACITY);
-  EXPECT_EQ(push(static_cast<uint8_t>(MsgType::FRAME_START), 0), EventQueue::Push::DROPPED);
+  EXPECT_EQ(push(static_cast<uint8_t>(MsgType::RX_START), 0), EventQueue::Push::DROPPED);
   EXPECT_EQ(push(static_cast<uint8_t>(MsgType::RX_ABORT), 0), EventQueue::Push::DROPPED);
   EXPECT_EQ(stats.rx_overflow, 2U);
 }
@@ -358,7 +358,8 @@ TEST_F(EventQueueTest, ClearEmptiesTheQueueAndTheOverflowCount) {
 TEST(EventQueueClassification, RepliesAreExactlyTheCommandAnswers) {
   const MsgType replies[] = {MsgType::READY, MsgType::PARAMS_ACK, MsgType::ACK,  MsgType::TX_DONE,
                              MsgType::ERROR, MsgType::RSSI,       MsgType::STATS};
-  const MsgType events[] = {MsgType::FRAME_START, MsgType::RX, MsgType::RX_ABORT, MsgType::LOG, MsgType::RX_OVERFLOW};
+  const MsgType events[] = {MsgType::RX_START, MsgType::RX_FRAME, MsgType::RX_ABORT, MsgType::LOG,
+                            MsgType::RX_OVERFLOW};
   for (MsgType t : replies)
     EXPECT_TRUE(::bridle::is_reply(static_cast<uint8_t>(t)));
   for (MsgType t : events)

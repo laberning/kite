@@ -235,7 +235,7 @@ TEST_F(WhiteBox, AScanHopAndAnRxAbortTimeoutDueInTheSameMicrosecondLeaveTheRadio
   device.air().add_frame(probe);
   device.clock().advance(2000);
   take();
-  EXPECT_EQ(of(MsgType::RX).size(), 1U);  // the radio hopped to channel 20 after the hold
+  EXPECT_EQ(of(MsgType::RX_FRAME).size(), 1U);  // the radio hopped to channel 20 after the hold
 }
 
 // === The scan against a short wake-up train ===
@@ -267,10 +267,10 @@ class WhiteBoxScan : public WhiteBox {
       }
       device.air().add_frame(
           SimAir::peer_frame(CH20, start + static_cast<uint64_t>(std::llround(7 * 976.5625 + 1344)), {1, 2, 3}));
-      const size_t before = of(MsgType::RX).size();
+      const size_t before = of(MsgType::RX_FRAME).size();
       device.clock().advance_to(start + 20000);
       take();
-      not_heard += of(MsgType::RX).size() == before ? 1 : 0;
+      not_heard += of(MsgType::RX_FRAME).size() == before ? 1 : 0;
     }
     return not_heard;
   }
@@ -344,7 +344,7 @@ TEST_F(WhiteBoxGfsk, AScanHopAndASyncTimeoutDueInTheSameMicrosecondLeaveTheRadio
   // A 12-byte preamble (2.5 ms) with no sync word, 500 µs after the scan starts on 868.25 MHz: the detector
   // fires 208 µs after the frame began, at t0 + 708, and the sync timeout of 1992 µs falls exactly on the
   // scan's first hop at t0 + 2700.
-  configure_gfsk(1992, ::bridle::event_mask::RX_ABORT | ::bridle::event_mask::FRAME_START);
+  configure_gfsk(1992, ::bridle::event_mask::RX_ABORT | ::bridle::event_mask::RX_START);
   const uint64_t t0 = device.clock().now_us();
   scan_868(2700);
   device.air().add_frame(SimAir::gfsk_frame(F868_CH1, t0 + 500, IO868_BITRATE, 12, {}, {}));
@@ -359,7 +359,7 @@ TEST_F(WhiteBoxGfsk, AScanHopAndASyncTimeoutDueInTheSameMicrosecondLeaveTheRadio
   ASSERT_TRUE(decode_body(aborts[0], abort));
   EXPECT_EQ(abort.code, static_cast<uint8_t>(::bridle::RxAbortReason::NO_SYNC_AFTER_PREAMBLE));
   EXPECT_EQ(abort.freq_hz, F868_CH1);
-  EXPECT_EQ(of(MsgType::FRAME_START).size(), 1U);  // one preamble, however the two timers were ordered
+  EXPECT_EQ(of(MsgType::RX_START).size(), 1U);  // one preamble, however the two timers were ordered
   EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::SCAN);
   // The scan is not stuck: a long-preamble frame on the second channel is caught (with a timeout that outlasts
   // its preamble, which the 1992 µs above does not).
@@ -370,9 +370,9 @@ TEST_F(WhiteBoxGfsk, AScanHopAndASyncTimeoutDueInTheSameMicrosecondLeaveTheRadio
   frame_at(F868_CH2, device.clock().now_us() + 20000, 1024);
   device.clock().advance(400000);
   take();
-  ASSERT_EQ(of(MsgType::RX).size(), 1U);
-  codec::Rx rx;
-  ASSERT_TRUE(decode_body(of(MsgType::RX)[0], rx));
+  ASSERT_EQ(of(MsgType::RX_FRAME).size(), 1U);
+  codec::RxFrame rx;
+  ASSERT_TRUE(decode_body(of(MsgType::RX_FRAME)[0], rx));
   EXPECT_EQ(rx.freq_hz, F868_CH2);
   EXPECT_EQ(of(MsgType::RX_ABORT).size(), 1U);
 }
@@ -415,9 +415,10 @@ TEST_F(WhiteBoxGfsk, AScanOf2700MicrosecondsHearsEveryOneOfAHundredPreamblesAtRa
     const uint64_t phase = (lcg >> 8) % (3 * 2700);  // any point of the 8.1 ms scan cycle
     const uint64_t start = device.clock().now_us() + 1000 + phase;
     frame_at(freqs[trial % 3], start, 1024);
-    device.clock().advance_to(start + 240000);  // the frame ends 224 ms after it starts, and the rx follows at once
+    device.clock().advance_to(start +
+                              240000);  // the frame ends 224 ms after it starts, and the rx_frame follows at once
     take();
-    heard = of(MsgType::RX).size();
+    heard = of(MsgType::RX_FRAME).size();
     ASSERT_EQ(heard, static_cast<size_t>(trial + 1)) << "trial " << trial << " at phase " << phase;
   }
   EXPECT_EQ(heard, 100U);
@@ -485,7 +486,7 @@ TEST_F(WhiteBox, EverySlotOfALongStrobeWithAFractionalPeriodIsWithinHalfAMicrose
 
 // === A transmission is not cut short ===
 
-TEST_F(WhiteBox, AParamThatArrivesDuringATransmissionIsBusyAndTheTxStillGetsItsTxDone) {
+TEST_F(WhiteBox, AParamThatArrivesDuringATransmissionIsRadioBusyAndTheTxStillGetsItsTxDone) {
   codec::Tx tx;
   tx.freq_hz = CH20;
   tx.flags = ::bridle::tx_flags::HAS_STROBE;
@@ -506,7 +507,7 @@ TEST_F(WhiteBox, AParamThatArrivesDuringATransmissionIsBusyAndTheTxStillGetsItsT
     if (e.cmd_seq == params_seq)
       refused.push_back(e.code);
   }
-  EXPECT_EQ(refused, std::vector<uint8_t>{static_cast<uint8_t>(ErrorCode::BUSY)});
+  EXPECT_EQ(refused, std::vector<uint8_t>{static_cast<uint8_t>(ErrorCode::RADIO_BUSY)});
   settle(200000);
   const auto done = of(MsgType::TX_DONE);
   ASSERT_EQ(done.size(), 1U);
@@ -533,7 +534,7 @@ TEST_F(WhiteBox, EveryFrameOfAFloodIsDeliveredOrCountedAsDroppedAndTheStatsAgree
   device.link(0).set_hold(false);
   device.poll();
   settle(10000);
-  const size_t delivered = of(MsgType::RX).size();
+  const size_t delivered = of(MsgType::RX_FRAME).size();
   const uint32_t dropped = overflow_dropped();
   EXPECT_GT(dropped, 0U);
   EXPECT_EQ(delivered + dropped, static_cast<size_t>(FRAMES));
@@ -560,8 +561,8 @@ TEST_F(WhiteBox, ADrainedTrainOf511FramesAMillisecondApartIsDeliveredFrameForFra
   send(MsgType::GET_STATS, codec::GetStats{0});
   settle(10);
   EXPECT_EQ(stats_counter(0, 0), static_cast<uint32_t>(FRAMES)) << "rx_ok";
-  // A host that drains the link loses nothing: every frame is an `rx`, none an overflow.
-  EXPECT_EQ(of(MsgType::RX).size(), static_cast<size_t>(FRAMES));
+  // A host that drains the link loses nothing: every frame is an `rx_frame`, none an overflow.
+  EXPECT_EQ(of(MsgType::RX_FRAME).size(), static_cast<size_t>(FRAMES));
   EXPECT_EQ(overflow_dropped(), 0U);
 }
 
@@ -572,7 +573,7 @@ TEST_F(WhiteBox, EveryLogIsDeliveredOrCountedAsDroppedWhileTheHostDoesNotRead) {
   // Each of these `tx` commands answers with one error. The channel is busy (a peer carrier that outlasts
   // the test), and a command that reaches its clear-channel check answers error(channel_busy) and logs
   // a warning. The commands that waited behind the full queue are taken in together after the release,
-  // so those that find the radio still waiting for its check are answered error(busy), with no log.
+  // so those that find the radio still waiting for its check are answered error(radio_busy), with no log.
   carrier(CH20, 500000);
   std::vector<uint8_t> sent;
   for (int i = 0; i < 40; i++) {
@@ -609,8 +610,8 @@ TEST_F(WhiteBox, EveryLogIsDeliveredOrCountedAsDroppedWhileTheHostDoesNotRead) {
   EXPECT_EQ(logs + log_dropped, channel_busy);  // whether or not the queue had to drop any
 }
 
-TEST_F(WhiteBoxGfsk, AnRxScanBehindAFrameWaitsAndDoesNotCutTheFrameAndGetRssiIsBusyMeanwhile) {
-  configure_gfsk(250000, ::bridle::event_mask::RX_ABORT | ::bridle::event_mask::FRAME_START);
+TEST_F(WhiteBoxGfsk, AnRxScanBehindAFrameWaitsAndDoesNotCutTheFrameAndGetRssiIsRadioBusyMeanwhile) {
+  configure_gfsk(250000, ::bridle::event_mask::RX_ABORT | ::bridle::event_mask::RX_START);
   send(MsgType::RX_ON, codec::RxOn{GFSK, F868_CH2, 0});
   settle(1000);
   frame_at(F868_CH2, device.clock().now_us() + 1000, 1024);  // about 213 ms of preamble, then the frame
@@ -633,13 +634,13 @@ TEST_F(WhiteBoxGfsk, AnRxScanBehindAFrameWaitsAndDoesNotCutTheFrameAndGetRssiIsB
   for (const Wire &w : of(MsgType::ERROR)) {
     codec::Error e;
     ASSERT_TRUE(decode_body(w, e));
-    busy_seen = busy_seen || (e.cmd_seq == busy_seq && e.code == static_cast<uint8_t>(ErrorCode::BUSY));
+    busy_seen = busy_seen || (e.cmd_seq == busy_seq && e.code == static_cast<uint8_t>(ErrorCode::RADIO_BUSY));
   }
   EXPECT_TRUE(busy_seen) << "get_rssi behind a waiting rx_scan is busy at once";
   EXPECT_TRUE(of(MsgType::RSSI).empty());
   device.clock().advance(400000);
   take();
-  ASSERT_EQ(of(MsgType::RX).size(), 1U) << "the frame arrived whole";
+  ASSERT_EQ(of(MsgType::RX_FRAME).size(), 1U) << "the frame arrived whole";
   EXPECT_TRUE(of(MsgType::RX_ABORT).empty());
   EXPECT_EQ(device.core()->state(GFSK), kite::core::RadioState::SCAN) << "and the scan started after it";
   send(MsgType::GET_RSSI, codec::RadioOnly{GFSK});
@@ -660,7 +661,7 @@ TEST_F(WhiteBoxGfsk, ADrainedTrainOfGfskFramesIsDeliveredFrameForFrame) {
   send(MsgType::GET_STATS, codec::GetStats{0});
   settle(10);
   EXPECT_EQ(stats_counter(0, 0), static_cast<uint32_t>(FRAMES)) << "rx_ok";
-  EXPECT_EQ(of(MsgType::RX).size(), static_cast<size_t>(FRAMES)) << "a host that drains the link loses nothing";
+  EXPECT_EQ(of(MsgType::RX_FRAME).size(), static_cast<size_t>(FRAMES)) << "a host that drains the link loses nothing";
   EXPECT_EQ(overflow_dropped(), 0U);
 }
 
@@ -672,7 +673,7 @@ TEST_F(WhiteBoxGfsk, AGetRssiRightAfterARetuneWaitsForTheReceiverStartUpAndSettl
   send(MsgType::GET_RSSI, codec::RadioOnly{GFSK});
   take();
   EXPECT_TRUE(of(MsgType::RSSI).empty());
-  settle(kite::models::sx1262::RX_START_US + kite::models::sx1262::RSSI_SETTLE_US - 1);
+  settle(kite::models::sx1262::RX_ON_LATENCY_US + kite::models::sx1262::RSSI_SETTLE_US - 1);
   EXPECT_TRUE(of(MsgType::RSSI).empty());
   settle(1);
   EXPECT_EQ(of(MsgType::RSSI).size(), 1U);

@@ -6,7 +6,7 @@
 /// fills.
 /// @ingroup kite_core
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/codec/frame.h"
 #include "core/codec/messages.h"
 #include "core/stats.h"
@@ -26,10 +26,10 @@ static constexpr size_t MAX_RADIOS = 2;
 /// `error(radio_fault)` (a radio whose `tx_done` is still queued can fault outside a transmission).
 static constexpr size_t REPLY_RESERVE = 1 + (2 * MAX_RADIOS);
 /// The queue length (events and replies together) up to which an event may take a slot, reported in `ready` as
-/// `rx_queue_depth`: the most events the queue keeps, with no reply waiting. Beyond it only replies take slots, so
+/// `event_queue_depth`: the most events the queue keeps, with no reply waiting. Beyond it only replies take slots, so
 /// REPLY_RESERVE slots stay free whatever the host leaves unread (ADR 0012).
 static constexpr size_t EVENT_CAPACITY = EVENT_QUEUE_CAPACITY - REPLY_RESERVE;
-/// The longest body a queued event holds: an `rx` with a 127-byte PSDU is 140 bytes, and a `ready` at its
+/// The longest body a queued event holds: an `rx_frame` with a 127-byte PSDU is 140 bytes, and a `ready` at its
 /// largest (both info strings at their bound, a descriptor per radio, the queue depth and the reset cause) is 135.
 static constexpr size_t MAX_EVENT_BODY = 160;
 static_assert(bridle::READY_BODY_FIXED_BYTES + (2 + bridle::INFO_FW_VERSION_MAX_BYTES) +
@@ -39,9 +39,10 @@ static_assert(bridle::READY_BODY_FIXED_BYTES + (2 + bridle::INFO_FW_VERSION_MAX_
               "the largest ready must fit a queued event");
 /// The longest PSDU of an IEEE 802.15.4 frame, without its FCS.
 static constexpr size_t MAX_PSDU_BYTES = 127;
-static_assert(bridle::RX_BODY_FIXED_BYTES + MAX_PSDU_BYTES <= MAX_EVENT_BODY, "an rx with a full PSDU must fit");
+static_assert(bridle::RX_FRAME_BODY_FIXED_BYTES + MAX_PSDU_BYTES <= MAX_EVENT_BODY,
+              "an rx_frame with a full PSDU must fit");
 
-/// @brief One queued message, encoded except for its event counter and CRC, which are assigned
+/// @brief One queued message, encoded except for its message counter and CRC, which are assigned
 /// when it is written to the link (spec §2.2).
 struct QueuedEvent {
   uint8_t msg_type{0};             ///< `bridle::MsgType`, 0x80..0xFF.
@@ -64,11 +65,11 @@ struct QueuedEvent {
 /// The invariant (ADR 0012): every accepted command has a slot for its reply and for what it owes, whatever the host
 /// leaves unread. accepting_commands() takes a command only while REPLY_RESERVE slots are free, and an event takes a
 /// slot only while the queue, replies included, is shorter than EVENT_CAPACITY, so the reserve stays free of events
-/// however many replies wait unread. `rx_queue_depth` is therefore the most events the queue keeps; with replies
+/// however many replies wait unread. `event_queue_depth` is therefore the most events the queue keeps; with replies
 /// waiting it keeps that many fewer. When no event slot is left, a `log` event is dropped (Stats::log_dropped); a
-/// frame event (`frame_start`, `rx`, `rx_abort`) first evicts the oldest queued `log`, and if there is none is itself
-/// dropped and counted (Stats::rx_overflow) so a later `rx_overflow` can report how many. A `log` therefore never
-/// takes the place of an `rx`.
+/// frame event (`rx_start`, `rx_frame`, `rx_abort`) first evicts the oldest queued `log`, and if there is none is
+/// itself dropped and counted (Stats::rx_overflow) so a later `rx_overflow` can report how many. A `log` therefore
+/// never takes the place of an `rx_frame`.
 class EventQueue {
  public:
   /// A queue that counts its drops in @p stats.
@@ -84,7 +85,7 @@ class EventQueue {
   /// which the reserve and the command gate make impossible; callers treat it as a bug.
   bool push_reply(uint8_t msg_type, const uint8_t *body, size_t len);
 
-  /// Queues an event (`frame_start`, `rx`, `rx_abort`, `log`), applying the drop rules above.
+  /// Queues an event (`rx_start`, `rx_frame`, `rx_abort`, `log`), applying the drop rules above.
   Push push_event(uint8_t msg_type, const uint8_t *body, size_t len);
 
   /// Encodes @p fields with the codec and queues them as a reply of type @p type. @return false as

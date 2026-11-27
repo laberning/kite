@@ -1,6 +1,6 @@
 /// @file kite_core_test.cpp
 /// @brief `core/kite_core.h`: radios added in order, single-radio activity, events reaching the
-/// radio they name, and a command-to-`rx` round trip over a link.
+/// radio they name, and a command-to-`rx_frame` round trip over a link.
 /// @ingroup kite_tests
 
 #include "core/kite_core.h"
@@ -29,7 +29,7 @@ constexpr uint32_t CH25 = 2475000000U;
 class KiteCoreTest : public ::testing::Test {
  public:
   explicit KiteCoreTest(uint32_t caps = 0)
-      : core(DeviceInfo{"0.0.0-test", "test-board", ::bridle::ChipId::NRF52840, caps}, platform) {
+      : core(DeviceInfo{"0.0.0-test", "test-board", ::bridle::Chip::NRF52840, caps}, platform) {
     core.add_radio(chip0);
     core.add_radio(chip1);
     core.add_link(link);
@@ -89,7 +89,7 @@ TEST_F(KiteCoreTest, Params_ReachTheRadioTheyNameOnly) {
 
 TEST_F(KiteCoreTest, EventMask_StartsClearAndIsSharedByTheRadios) {
   EXPECT_EQ(core.event_mask(), 0);
-  core.set_event_mask(::bridle::event_mask::FRAME_START);
+  core.set_event_mask(::bridle::event_mask::RX_START);
   core.rx_on(1, CH20, false);
   chip1.events()->on_frame_start(1, 100, ieee802154::rx_end_deadline_us(100, 16), 16);
   EXPECT_EQ(core.queue().size(), 1U);
@@ -149,7 +149,7 @@ TEST_F(ConcurrentKiteCoreTest, Concurrent_RadiosKeepReceivingTogether) {
 /// `ready_dual_band`), both configured.
 class DualBandKiteCoreTest : public ::testing::Test {
  public:
-  DualBandKiteCoreTest() : core(DeviceInfo{"0.0.0-test", "test-board", ::bridle::ChipId::NRF52840, 0}, platform) {
+  DualBandKiteCoreTest() : core(DeviceInfo{"0.0.0-test", "test-board", ::bridle::Chip::NRF52840, 0}, platform) {
     core.add_radio(chip0);
     core.add_radio(chip1);
     core.set_profile(0, ::bridle::PhyProfile::IEEE802154_OQPSK_250K);
@@ -171,7 +171,7 @@ TEST_F(DualBandKiteCoreTest, SetGfskReachesTheRadioItNamesOnly) {
   EXPECT_EQ(core.state(1), RadioState::IDLE);
   EXPECT_EQ(chip1.gfsk_requests_.size(), 1U);
   EXPECT_TRUE(chip0.gfsk_requests_.empty());
-  EXPECT_EQ(core.config(1).gfsk.modem.rx_len, 48);
+  EXPECT_EQ(core.config(1).gfsk.modem.rx_capture_bytes, 48);
 }
 
 TEST_F(DualBandKiteCoreTest, SingleRadioActivity_TheRadioAddressedLastReceivesAndTheOtherIdles) {
@@ -201,23 +201,23 @@ TEST_F(DualBandKiteCoreTest, APreambleReachesTheRadioItNamesAndHoldsItsRetune) {
 
 TEST_F(KiteCoreTest, Events_ReachTheRadioTheyNameAndCarryItsIndex) {
   core.rx_on(1, io868::CH2, false);
-  core.set_event_mask(::bridle::event_mask::FRAME_START);
+  core.set_event_mask(::bridle::event_mask::RX_START);
   const uint8_t psdu[] = {1, 2, 3, 4};
   hal::RxFrame frame;
-  frame.t_us = 500;
+  frame.t_sync_us = 500;
   frame.freq_hz = CH20;
   frame.psdu = psdu;
   frame.len = sizeof(psdu);
-  frame.crc = ::bridle::CrcState::OK;
+  frame.fcs = ::bridle::FcsState::OK;
   chip1.events()->on_frame_start(1, 400, ieee802154::rx_end_deadline_us(400, 4), 4);
   chip1.events()->on_frame_end(1, frame);
   EXPECT_EQ(core.state(0), RadioState::IDLE);
 
   QueuedEvent event;
   ASSERT_TRUE(core.queue().pop(event));
-  EXPECT_EQ(event.msg_type, static_cast<uint8_t>(MsgType::FRAME_START));
+  EXPECT_EQ(event.msg_type, static_cast<uint8_t>(MsgType::RX_START));
   ASSERT_TRUE(core.queue().pop(event));
-  ASSERT_EQ(event.msg_type, static_cast<uint8_t>(MsgType::RX));
+  ASSERT_EQ(event.msg_type, static_cast<uint8_t>(MsgType::RX_FRAME));
   EXPECT_EQ(event.body[0], 1);  // radio index first in the body
 }
 
@@ -275,11 +275,11 @@ TEST_F(KiteCoreTest, Poll_AnswersCommandsAndForwardsReceivedFramesInOrder) {
 
   const uint8_t psdu[] = {9, 8, 7};
   hal::RxFrame rx;
-  rx.t_us = 700;
+  rx.t_sync_us = 700;
   rx.freq_hz = chip0.freq_hz_;
   rx.psdu = psdu;
   rx.len = sizeof(psdu);
-  rx.crc = ::bridle::CrcState::OK;
+  rx.fcs = ::bridle::FcsState::OK;
   chip0.events()->on_frame_start(0, 600, ieee802154::rx_end_deadline_us(600, 3), 3);
   chip0.events()->on_frame_end(0, rx);
   core.poll();
@@ -290,10 +290,10 @@ TEST_F(KiteCoreTest, Poll_AnswersCommandsAndForwardsReceivedFramesInOrder) {
     types.push_back(w.msg_type);
   EXPECT_EQ(types,
             (std::vector<uint8_t>{static_cast<uint8_t>(MsgType::READY), static_cast<uint8_t>(MsgType::PARAMS_ACK),
-                                  static_cast<uint8_t>(MsgType::ACK), static_cast<uint8_t>(MsgType::RX)}));
+                                  static_cast<uint8_t>(MsgType::ACK), static_cast<uint8_t>(MsgType::RX_FRAME)}));
   EXPECT_EQ(core.state(0), RadioState::RX);
   for (size_t i = 0; i < messages.size(); i++)
-    EXPECT_EQ(messages[i].seq, i);  // the event counter counts every message written
+    EXPECT_EQ(messages[i].seq, i);  // the message counter counts every message written
 }
 
 // === Reboot after the replies have left ===

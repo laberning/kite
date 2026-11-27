@@ -5,7 +5,7 @@
 /// layout, airtimes and the channel rule (spec §1, §4, §12). Nothing here is chip-specific.
 /// @ingroup kite_core
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 
 #include <cstdint>
 
@@ -21,14 +21,14 @@ static constexpr uint32_t SFD_BYTES = 1;
 static constexpr uint8_t DEFAULT_SFD = 0xA7;
 /// PHR bytes after the SFD: the length of the PSDU.
 static constexpr uint32_t PHR_BYTES = 1;
-/// From the first preamble bit to the end of the SFD, in µs: where `frame_start` and `rx.t_us` sit.
+/// From the first preamble bit to the end of the SFD, in µs: where `rx_start.t_us` and `rx_frame.t_sync_us` sit.
 static constexpr uint32_t SYNC_US = (PREAMBLE_BYTES + SFD_BYTES) * BYTE_US;
 /// The FCS the radio appends (CRC-16/KERMIT).
 static constexpr uint32_t FCS_LEN = 2;
 /// The longest PSDU the PHR can announce, FCS included.
 static constexpr uint32_t MAX_PSDU = 127;
 /// The longest `tx` payload: a maximum PSDU without its FCS.
-static constexpr uint32_t MAX_PAYLOAD = MAX_PSDU - FCS_LEN;
+static constexpr uint32_t MAX_PAYLOAD_BYTES = MAX_PSDU - FCS_LEN;
 
 /// How long after its announced end a frame may take before the reception counts as aborted, in µs
 /// (spec §3.2 `rx_abort` reason `no_end_after_sync`). Covers the chip's end-of-frame latency.

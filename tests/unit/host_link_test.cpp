@@ -1,5 +1,5 @@
 /// @file host_link_test.cpp
-/// @brief `core/host_link.h`: host-link selection (spec §2.1), `link_in_use`, the event counter
+/// @brief `core/host_link.h`: host-link selection (spec §2.1), `link_in_use`, the message counter
 /// (spec §2.2), backpressure, partial writes and invalid-frame counting.
 /// @ingroup kite_tests
 
@@ -22,7 +22,7 @@ using ::bridle::MsgType;
 constexpr uint8_t ERROR = static_cast<uint8_t>(MsgType::ERROR);
 constexpr uint8_t READY = static_cast<uint8_t>(MsgType::READY);
 constexpr uint8_t HELLO = static_cast<uint8_t>(MsgType::HELLO);
-constexpr uint8_t RX = static_cast<uint8_t>(MsgType::RX);
+constexpr uint8_t RX = static_cast<uint8_t>(MsgType::RX_FRAME);
 
 /// Records the commands it is given, and answers each with @c replies `error` replies.
 class Recorder : public CommandHandler {

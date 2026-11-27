@@ -96,11 +96,11 @@ constexpr const char *BOARD_NAME = kite::board::SX1262_BOARD_NAME;
 constexpr const char *BOARD_NAME = kite::board::NAME;
 #endif
 /// The `chip` of `ready`: the MCU that runs the firmware; each radio's chip is in its descriptor.
-constexpr ::bridle::ChipId CHIP_ID = kite::models::nrf52840::CHIP_ID;
+constexpr ::bridle::Chip CHIP = kite::models::nrf52840::CHIP;
 
 /// What `ready` reports about this build.
 const kite::core::DeviceInfo DEVICE_INFO = {
-    KITE_FW_VERSION, BOARD_NAME, CHIP_ID, kite::models::nrf52840::DEVICE_CAPS,
+    KITE_FW_VERSION, BOARD_NAME, CHIP, kite::models::nrf52840::DEVICE_CAPS,
 #ifdef KITE_DEV
     true  // the development-only radio params
 #else

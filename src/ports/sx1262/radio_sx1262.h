@@ -47,7 +47,7 @@ static constexpr uint16_t DIO1_SILENT =
 /// The bus captures each rising edge in hardware, so the time of an event is exact although poll()
 /// reads the IRQ word later. DIO1 stays high until the word is cleared, so an event that sets another
 /// bit before the port reads it brings no new edge: the later time is then derived (a sync word from the
-/// preamble edge plus its own airtime, the end of a capture from the sync word and `rx_len`).
+/// preamble edge plus its own airtime, the end of a capture from the sync word and `rx_capture_bytes`).
 /// Each callback into the core is wrapped in a CriticalSection, because poll() runs outside one.
 ///
 /// **A preamble with no sync word** is not the port's business: the core's sync timer aborts the
@@ -63,7 +63,7 @@ static constexpr uint16_t DIO1_SILENT =
 /// on_tx_busy() and leaves the chip receiving on that frequency with `then_rx`, in standby otherwise.
 ///
 /// **Signal readings.** request_rssi() stores the wish like the other intents; poll() reads `GetRssiInst` once the
-/// receiver has listened for the model's start-up and RSSI settle (`RX_START_US` plus `RSSI_SETTLE_US` after
+/// receiver has listened for the model's start-up and RSSI settle (`RX_ON_LATENCY_US` plus `RSSI_SETTLE_US` after
 /// `SetRx`, and not before the post-transmission settle after a `then_rx`), and reports it with
 /// CoreEvents::on_rssi(). Nothing is cached: the reading is taken after the request, on the frequency the chip is
 /// tuned to, also right after a retune or a transmission and on a channel listened on for a long time. A request
@@ -123,8 +123,8 @@ class RadioSx1262 final : public hal::RadioHal {
 
   /// A frame handed to transmit(), copied.
   struct PendingTx {
-    hal::TxRequest request;                        ///< As given; `psdu` points at @ref bytes.
-    uint8_t bytes[models::sx1262::MAX_PAYLOAD]{};  ///< The payload.
+    hal::TxRequest request;                              ///< As given; `psdu` points at @ref bytes.
+    uint8_t bytes[models::sx1262::MAX_PAYLOAD_BYTES]{};  ///< The payload.
   };
 
   /// Sends the command @p cmd of @p len bytes (opcode first); a reply of the same length goes to @p reply
@@ -162,7 +162,7 @@ class RadioSx1262 final : public hal::RadioHal {
   bool read_irq_(uint16_t &irq);
   /// Handles one DIO1 edge captured at @p t_us.
   void handle_edge_(uint32_t t_us);
-  /// The `rx_len` bytes after a sync word are in the chip's buffer: reads them and reports the frame.
+  /// The `rx_capture_bytes` bytes after a sync word are in the chip's buffer: reads them and reports the frame.
   /// @param end_us the DIO1 edge that signalled the end, when @p has_end (the frame event carries it).
   void read_frame_(uint32_t sync_us, uint32_t end_us, bool has_end);
   /// The transmission ended at @p end_us: reports it, and starts receiving again with `then_rx`.

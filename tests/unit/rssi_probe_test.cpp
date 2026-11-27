@@ -62,7 +62,7 @@ TEST(RssiProbe, AReplyWithoutACommandReportsNothing) {
 /// A core with one radio, receiving, with `log` enabled.
 class ProbeCoreTest : public ::testing::Test {
  public:
-  ProbeCoreTest() : core(DeviceInfo{"0.0.0-test", "test-board", ::bridle::ChipId::NRF52840, 0}, platform) {
+  ProbeCoreTest() : core(DeviceInfo{"0.0.0-test", "test-board", ::bridle::Chip::NRF52840, 0}, platform) {
     core.add_radio(chip);
     core.add_link(link);
     core.set_profile(0, ::bridle::PhyProfile::IEEE802154_OQPSK_250K);

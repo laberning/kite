@@ -66,8 +66,8 @@ class Strobe {
   /// Starts a strobe and hands over its first frame.
   /// @param strobe the validated schedule (spec §5 limits hold).
   /// @param main the main frame: everything but `start_us`, which the strobe sets.
-  /// @param t_main_us the `T_main` the host asked for (`at_time`), or nothing for the earliest.
-  void start(const codec::Strobe &strobe, const hal::TxRequest &main, std::optional<uint32_t> t_main_us);
+  /// @param t_main_start_us the `T_main` the host asked for (`at_time`), or nothing for the earliest.
+  void start(const codec::Strobe &strobe, const hal::TxRequest &main, std::optional<uint32_t> t_main_start_us);
 
   /// True from start() until the main frame ended or cancel().
   [[nodiscard]] bool active() const { return phase_ != Phase::IDLE; }
@@ -103,7 +103,7 @@ class Strobe {
   Phase phase_{Phase::IDLE};                 ///< What the radio has now.
   codec::Strobe plan_;                       ///< The schedule; its `frame` points at @ref template_.
   hal::TxRequest main_;                      ///< The main frame; its `psdu` points at @ref payload_.
-  uint32_t t_main_us_{0};                    ///< `T_main` on the `t_us` clock, µs.
+  uint32_t t_main_start_us_{0};              ///< `T_main` on the `t_us` clock, µs.
   uint32_t next_slot_{0};                    ///< The slot to issue next, 0..count.
   bool cca_pending_{false};                  ///< The clear-channel check has not gone out with a frame yet.
   int8_t cca_threshold_dbm_{0};              ///< With @ref cca_pending_: the level at or above which nothing is sent.

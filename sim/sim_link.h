@@ -21,7 +21,7 @@ namespace kite::sim {
 /// Outbound: while the host drains, every byte the core writes reaches it at that moment and is
 /// stamped with that time. With set_hold(true) the host stops draining: the bytes queue in a buffer
 /// of `capacity` bytes, write() accepts only what fits and then nothing, and the core must cope
-/// (spec §11 C10 and C16 rely on exactly this). set_hold(false) delivers what queued, stamped with
+/// (spec §11 C4 and C8 rely on exactly this). set_hold(false) delivers what queued, stamped with
 /// the time of the release.
 ///
 /// A link can stand for a USB port: close_port() and open_port() are the host dropping and raising DTR

@@ -18,7 +18,7 @@ namespace kite::sim {
 namespace {
 
 /// The longest PSDU an `air` request may carry without its FCS.
-constexpr size_t MAX_AIR_PSDU = core::ieee802154::MAX_PAYLOAD;
+constexpr size_t MAX_AIR_PSDU = core::ieee802154::MAX_PAYLOAD_BYTES;
 /// The longest `gfsk_raw` payload an `air` request may carry: what a frame of any radio holds.
 constexpr size_t MAX_AIR_GFSK_PAYLOAD = 255;
 /// The longest preamble an `air` request may carry, in bytes: what `preamble_bytes` of a `tx` allows.
@@ -356,7 +356,7 @@ void Control::host_bytes(size_t link, const uint8_t *data, size_t len) {
   device_.link(link).inject(std::vector<uint8_t>(data, data + len));
   codec::Deframer &deframer = host_deframers_[link];
   for (size_t i = 0; i < len; i++) {
-    // Only the first link is traced: each link has its own event counter, so a trace of both
+    // Only the first link is traced: each link has its own message counter, so a trace of both
     // would not be one conversation.
     if (deframer.feed(data[i]) != codec::Deframer::Result::MESSAGE || trace_ == nullptr || link != 0)
       continue;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Self-test of scripts/rssi_reply.py against a scripted co-processor that answers like the measuring build: every
-`get_rssi` is answered with an `rssi` and the probe's log line, or with `busy` while a transmission is on.
+`get_rssi` is answered with an `rssi` and the probe's log line, or with `radio_busy` while a transmission is on.
 Run via `make script-test`."""
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class ProbeCoprocessor(bench868_test.ScriptedCoprocessor):
             self._emit("tx_done", {"cmd_seq": seq, "radio": f["radio"], "t_main_start_us": self.tx_end_us - 1000,
                                    "t_main_end_us": self.tx_end_us, "strobe_sent": 0, "strobe_late": 0})
         elif name == "get_rssi" and self.clock < self.tx_until:
-            self._emit("error", {"cmd_seq": seq, "code": "busy", "detail": 0})
+            self._emit("error", {"cmd_seq": seq, "code": "radio_busy", "detail": 0})
         elif name == "get_rssi":
             self._emit("rssi", {"cmd_seq": seq, "radio": f["radio"], "rssi_dbm": self.level_dbm})
             text = f"rssi t={int(self.clock * 1e6) + 30} pass={self.pass_us} prev={self.prev_us}"  # answered 30 µs on
@@ -105,17 +105,17 @@ class Measure(unittest.TestCase):
         self.assertGreaterEqual(send.busy, 1, "the loop found the end from the early side")
         self.assertGreaterEqual(len(near), 20, "and most commands landed within 1 ms behind it")
         self.assertIn(f"asked within 1 ms after the end of the transmission: {len(near)}", text)
-        self.assertEqual(len(send.readings), 60, "every round asks again after `busy` until the port answers a reading")
+        self.assertEqual(len(send.readings), 60, "every round asks again after `radio_busy` until the port answers a reading")
         self.assertEqual(send.other, 0)
         self.assertEqual(send.busy, sum(r.busy_before for r in send.readings), "each busy answer belongs to a reading")
         self.assertTrue(any(r.busy_before > 0 for r in send.readings))
-        self.assertIn("time after the end of the transmission of the readings that followed a `busy`", text)
+        self.assertIn("time after the end of the transmission of the readings that followed a `radio_busy`", text)
 
     def test_a_round_that_is_busy_for_ever_gives_up_after_the_cap_and_is_counted(self):
         class Always(ProbeCoprocessor):
             def _answer(self, name, seq, f):
                 if name == "get_rssi":
-                    self._emit("error", {"cmd_seq": seq, "code": "busy", "detail": 0})
+                    self._emit("error", {"cmd_seq": seq, "code": "radio_busy", "detail": 0})
                 else:
                     super()._answer(name, seq, f)
 
@@ -136,7 +136,7 @@ class Measure(unittest.TestCase):
                 if name == "get_rssi":
                     self.asks.append(self.clock)
                     if len(self.asks) <= 3:
-                        self._emit("error", {"cmd_seq": seq, "code": "busy", "detail": 0})
+                        self._emit("error", {"cmd_seq": seq, "code": "radio_busy", "detail": 0})
                         return
                 super()._answer(name, seq, f)
 
@@ -154,7 +154,7 @@ class Measure(unittest.TestCase):
         self.assertEqual(reading.busy_before, case.busy)
         self.assertGreaterEqual(case.busy, 3)  # three scripted, and the scripted transmission's own while it is on
         gaps = [b - a for a, b in zip(link.asks, link.asks[1:])]
-        self.assertLess(max(gaps), rssi_reply.LINE_WINDOW_S / 10, "a `busy` ends its ask: no wait for a probe line")
+        self.assertLess(max(gaps), rssi_reply.LINE_WINDOW_S / 10, "a `radio_busy` ends its ask: no wait for a probe line")
 
     def test_the_send_loop_finds_the_end_from_a_wrong_latency_estimate_too(self):
         class Slow(ProbeCoprocessor):
@@ -256,7 +256,7 @@ class Measure(unittest.TestCase):
         self.assertEqual(names.count("rx_on"), 3, "one rx_on per round and no retune in between")
 
     def test_the_carrier_cases_ask_after_a_fixed_pause_whatever_the_flood_of_rx_events(self):
-        """The radio listens on the carrier's frequency and reports each carrier frame as an `rx` event, so the link
+        """The radio listens on the carrier's frequency and reports each carrier frame as an `rx_frame` event, so the link
         is never quiet while the carrier is on: a drain would last until the carrier ends."""
 
         class Flood(ProbeCoprocessor):
@@ -265,8 +265,8 @@ class Measure(unittest.TestCase):
 
             def read(self, timeout_s):
                 if self.clock < self.carrier_ends:  # a carrier frame every 1.34 ms, while the carrier lasts
-                    self._emit("rx", {"radio": 0, "t_us": 1, "freq_hz": 2450000000, "rssi_dbm": -50, "lqi": 1,
-                                      "crc": "ok", "payload": "01ca"})
+                    self._emit("rx_frame", {"radio": 0, "t_sync_us": 1, "freq_hz": 2450000000, "rssi_dbm": -50, "lqi": 1,
+                                      "fcs": "ok", "payload": "01ca"})
                     self.clock += 0.00134
                 return super().read(timeout_s)
 
@@ -460,9 +460,9 @@ class SharedProbe(ProbeCoprocessor):
 
 
 class RefBoard(bench868_test.ScriptedCoprocessor):
-    """The reference board as the driver sees it: its own `t_us` clock, a `tx` with `t_main_us` refused with
-    `param_range 8` (field 8 of `tx`) unless it lies 1 ms to 1.1 s ahead of the board's clock, as the firmware does
-    (spec §3.1), and the traffic it hears on channel 20 reported as `rx` events, which sit in the link until somebody
+    """The reference board as the driver sees it: its own `t_us` clock, a `tx` with `t_main_start_us` refused with
+    `out_of_range 8` (field 8 of `tx`) unless it lies 1 ms to 1.1 s ahead of the board's clock, as the firmware does
+    (spec §3.1), and the traffic it hears on channel 20 reported as `rx_frame` events, which sit in the link until somebody
     reads them (they carry the time they happened at, and are stamped by the host with the time they are read)."""
 
     T0_US = 5_000_000
@@ -487,8 +487,8 @@ class RefBoard(bench868_test.ScriptedCoprocessor):
             self._emit("tx_done", done)
         while self.ambient and self.last_ambient + self.AMBIENT_EVERY_S <= self.clock:
             self.last_ambient += self.AMBIENT_EVERY_S  # heard back then, handed over when the host reads
-            self._emit("rx", {"radio": 0, "t_us": self.t_us(self.last_ambient), "freq_hz": 2450000000,
-                              "rssi_dbm": -80, "lqi": 1, "crc": "ok", "payload": "01ca"})
+            self._emit("rx_frame", {"radio": 0, "t_sync_us": self.t_us(self.last_ambient), "freq_hz": 2450000000,
+                              "rssi_dbm": -80, "lqi": 1, "fcs": "ok", "payload": "01ca"})
         return super().read(timeout_s)
 
     COMMAND_LATENCY_S = 0.02  # what a command takes to reach the board over USB under WSL
@@ -499,7 +499,7 @@ class RefBoard(bench868_test.ScriptedCoprocessor):
 
     def _answer(self, name, seq, f):
         if name == "tx":
-            main = f.get("t_main_us")
+            main = f.get("t_main_start_us")
             if main is not None:
                 ahead = (main - self.t_us() + 2**31) % 2**32 - 2**31
                 strobe = f.get("strobe")
@@ -507,7 +507,7 @@ class RefBoard(bench868_test.ScriptedCoprocessor):
                     else ahead
                 if not 1000 <= ahead <= 1_100_000 or first_us < 40:  # the firmware's at_time rules (spec §3.1, §5)
                     self.refused.append((ahead, self.clock))
-                    self._emit("error", {"cmd_seq": seq, "code": "param_range", "detail": 8})
+                    self._emit("error", {"cmd_seq": seq, "code": "out_of_range", "detail": 8})
                     return
             end = main if main is not None else self.t_us() + 500
             done = {"cmd_seq": seq, "radio": f["radio"], "t_main_start_us": end - 500, "t_main_end_us": end,
@@ -516,7 +516,7 @@ class RefBoard(bench868_test.ScriptedCoprocessor):
             self.done_at.append((self.clock + ((end - self.t_us() + 2**31) % 2**32 - 2**31) / 1e6, done))
             self.ambient = True
         elif name == "get_stats":
-            counters = dict.fromkeys(("rx_ok", "rx_crc_err", "rx_abort", "rx_overflow", "tx_ok", "tx_err", "link_err"), 0)
+            counters = dict.fromkeys(("rx_ok", "rx_fcs_bad", "rx_abort", "rx_overflow", "tx_ok", "tx_err", "link_err"), 0)
             self._emit("stats", {"cmd_seq": seq, **counters, "uptime_ms": (self.t_us() - self.T0_US + 7) // 1000})
         else:
             super()._answer(name, seq, f)
@@ -554,8 +554,8 @@ class CarrierOnReferenceBoard(unittest.TestCase):
         self.assertTrue(ref.done_at or ref.ambient, "the board took the `tx`")
 
     def test_a_refused_tx_names_its_field(self):
-        text = rssi_reply.explain("the reference radio refused a tx: param_range 8")
-        self.assertIn("`t_main_us`", text)
+        text = rssi_reply.explain("the reference radio refused a tx: out_of_range 8")
+        self.assertIn("`t_main_start_us`", text)
         self.assertEqual(rssi_reply.explain("another limit"), "another limit")
 
     def test_the_carriers_lead_and_preset_power_keep_the_tx_ahead_of_its_first_frame(self):

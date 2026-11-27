@@ -4,7 +4,7 @@
 /// @brief The chip's clock, alarm, reset and interrupt-masking services as the core uses them.
 /// @ingroup kite_hal
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 
 #include <cstdint>
 

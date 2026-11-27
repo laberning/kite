@@ -21,15 +21,15 @@ namespace kite::sim {
 /// that many bit times after it starts listening or after the frame starts, whichever is later, and
 /// reports CoreEvents::on_preamble. One that tunes in after the preamble ended never locks onto the
 /// frame, as the chip does not. When the frame's sync word then matches the configured one the radio
-/// reports CoreEvents::on_frame_start, and `rx_len` bytes after the sync word later it reports
-/// CoreEvents::on_frame_end with `not_checked`: exactly `rx_len` bytes whatever the frame holds, the
+/// reports CoreEvents::on_frame_start, and `rx_capture_bytes` bytes after the sync word later it reports
+/// CoreEvents::on_frame_end with `not_checked`: exactly `rx_capture_bytes` bytes whatever the frame holds, the
 /// frame's own bytes and then noise (SimAir::Frame::byte_after_sync()), so a frame shorter than
-/// `rx_len` is followed by garbage as on the chip, and a longer one is cut. A frame that another
+/// `rx_capture_bytes` is followed by garbage as on the chip, and a longer one is cut. A frame that another
 /// overlapped arrives garbled. A preamble whose sync word never comes leaves the detector idle once
 /// the frame ends, while the core's sync timeout decides what the host hears.
 ///
 /// **Transmitting** is SimRadioBase's, with the channel check starting at once: it reads the channel
-/// after `rx_start_us + RSSI_SETTLE_US` and the frame goes out `RAMP_UP_US` later at the earliest.
+/// after `rx_on_latency_us + RSSI_SETTLE_US` and the frame goes out `RAMP_UP_US` later at the earliest.
 class SimGfskRadio final : public SimRadioBase {
  public:
   /// A radio on @p air whose events run on @p clock, identified on the air as @p air_id (0 or more).
@@ -61,7 +61,7 @@ class SimGfskRadio final : public SimRadioBase {
   void consider_(const SimAir::Frame &frame);
   /// The detector fired on @p frame.
   void on_detect_(const SimAir::Frame &frame);
-  /// The `rx_len` bytes after the sync word of @p frame have been captured.
+  /// The `rx_capture_bytes` bytes after the sync word of @p frame have been captured.
   void on_captured_(const SimAir::Frame &frame);
 
   hal::GfskConfig config_;              ///< The modem params as applied; zero fields are not set.

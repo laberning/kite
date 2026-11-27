@@ -55,14 +55,14 @@ The firmware has the fault since the UART link was written.
   overrun, the commands in that buffer are answered only when the host sends more input or resets the co-processor.
   A host that follows the specification does one of the two. A reply missing past its timeout is a lost link, on
   which the host pulses the reset line and repeats the handshake
-  ([spec §7](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#7-liveness-and-recovery)); the reset
+  ([spec §7](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#7-liveness-and-recovery)); the reset
   restarts the firmware and its receive path, so the hold ends and the held command is dropped with it. A host
   without a reset line keeps sending `hello` until it is answered (spec §7), each one adds its bytes, and a buffer
   of 64 bytes ends after a few of them. For a host with a reset line an overrun therefore costs a reset and a new
   configuration whenever a command lies in the held buffer. A host test (`tests/unit/uarte_host_recovery_test.cpp`)
   holds a command this way and shows that repeated `hello` frames release it, in order, and that one frame does not.
 - A merged frame that does reach the dispatcher is not executed as the second command: every layout but a TLV list
-  consumes its body exactly and answers `bad_length`, and `set_params` judges the whole list before changing anything.
+  consumes its body exactly and answers `malformed`, and `set_params` judges the whole list before changing anything.
   For every pair of the spec's valid host vectors the merged frame is refused; a `set_params` whose merged tail happens
   to parse as valid TLVs would be applied, which depends on the first frame's CRC.
 - The count assumes that a byte is in RAM less than one character time after `RXDRDY`. What only the bench shows is

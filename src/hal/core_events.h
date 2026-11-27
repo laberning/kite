@@ -5,29 +5,29 @@
 /// finished. The core implements CoreEvents; every RadioHal implementation calls it.
 /// @ingroup kite_hal
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 
 #include <cstdint>
 
 namespace kite::hal {
 
-/// @brief One received frame, as the radio hands it over (spec §3.2 `rx`).
+/// @brief One received frame, as the radio hands it over (spec §3.2 `rx_frame`).
 ///
 /// @ref psdu is only valid during the call that carries it: the core copies it into the event
 /// queue before returning.
 struct RxFrame {
-  uint32_t t_us{0};     ///< SFD or sync word end on the `t_us` clock (spec §3.2 `rx.t_us`), 1 MHz, wraps at 2^32.
-  uint32_t freq_hz{0};  ///< The frequency the frame arrived on, in Hz.
+  uint32_t t_sync_us{0};         ///< SFD or sync word end on the `t_us` clock (spec §3.2 `rx_frame.t_sync_us`).
+  uint32_t freq_hz{0};           ///< The frequency the frame arrived on, in Hz.
   const uint8_t *psdu{nullptr};  ///< The frame's bytes (spec §4, profile table): 802.15.4 the PSDU including the
-                                 ///< received FCS; gfsk_raw the `rx_len` bytes after the sync word.
-  uint8_t len{0};                ///< Bytes at @ref psdu: 802.15.4 2..127 (FCS included); gfsk_raw `rx_len`.
+                                 ///< received FCS; gfsk_raw the `rx_capture_bytes` bytes after the sync word.
+  uint8_t len{0};                ///< Bytes at @ref psdu: 802.15.4 2..127 (FCS included); gfsk_raw `rx_capture_bytes`.
   int8_t rssi_dbm{0};            ///< Signal strength of the frame, in dBm.
   uint8_t lqi{0};                ///< Link quality as the radio reports it; diagnostic only, 0 when unknown.
   uint32_t end_us{0};  ///< When the radio signalled the end of the frame, on the `t_us` clock (a hardware capture
                        ///< where the port has one); meaningful only when @ref has_end.
   bool has_end{
       false};  ///< The port timestamps frame ends and set @ref end_us; the core then logs how late it was told.
-  bridle::CrcState crc{bridle::CrcState::NOT_CHECKED};  ///< The radio's check of the frame: `ok`/`bad` on a
+  bridle::FcsState fcs{bridle::FcsState::NOT_CHECKED};  ///< The radio's check of the frame: `ok`/`bad` on a
                                                         ///< profile with an FCS, `not_checked` on gfsk_raw.
 };
 
@@ -42,7 +42,7 @@ class CoreEvents {
  public:
   virtual ~CoreEvents() = default;
 
-  /// A preamble was detected (a `gfsk_raw` radio whose profile lists `frame_start` with stage `preamble`): a frame may
+  /// A preamble was detected (a `gfsk_raw` radio whose profile lists `rx_start` with stage `preamble`): a frame may
   /// be arriving, but its sync word has not been seen. The core then waits `sync_timeout_us` for on_frame_start() and
   /// aborts the reception when it does not come. Not called by a radio that cannot see a preamble.
   /// @param t_us when the detector fired, on the `t_us` clock.

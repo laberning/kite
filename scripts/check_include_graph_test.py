@@ -16,7 +16,7 @@ _spec.loader.exec_module(graph)
 CASES = [
     # (path, include line, violates)
     ("src/core/codec/cobs.cpp", '#include "core/codec/cobs.h"', False),
-    ("src/core/codec/messages.h", '#include "bridle_enums.h"', False),
+    ("src/core/codec/messages.h", '#include "bridle_protocol.h"', False),
     ("src/core/kite_core.cpp", '#include "hal/radio_hal.h"', False),
     ("src/core/kite_core.cpp", "#include <cstdint>", False),
     ("src/core/kite_core.cpp", "#include <Arduino.h>", True),
@@ -30,7 +30,7 @@ CASES = [
     ("src/ports/nrf52840/uarte_link.h", '#include "core/byte_ring.h"', False),
     ("src/ports/nrf52840/uarte_link.cpp", "#include <Arduino.h>", False),
     ("src/hal/radio_hal.h", '#include "hal/core_events.h"', False),
-    ("src/hal/radio_hal.h", '#include "bridle_enums.h"', False),
+    ("src/hal/radio_hal.h", '#include "bridle_protocol.h"', False),
     ("src/hal/radio_hal.h", "#include <cstdint>", False),
     ("src/hal/radio_hal.h", '#include "core/time.h"', True),
     ("src/hal/radio_hal.h", '#include "models/nrf52840_802154.h"', True),

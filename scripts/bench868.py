@@ -7,7 +7,7 @@
                                [--detect-bits N] [--sync-timeout-us US]
         Set the radio up as Home IO Control does (spec vector `set_params_io868`), receive (or, with --scan, run
         the idle scan of vector `rx_scan_io868_idle`) and print events. --decode also recovers the io frame in
-        every `rx` (the software PHY's probe: 10-bit cells at any bit offset, CRC-checked); --stats counts the
+        every `rx_frame` (the software PHY's probe: 10-bit cells at any bit offset, CRC-checked); --stats counts the
         events by kind and prints the co-processor's counters at the end.
     scripts/bench868.py send   --port P [--payload HEX] [--preamble BYTES] [--count N] [--gap-ms MS] [--freq HZ]
         Transmit the raw payload (the UART-coded io frame) with the wake-up preamble, MS apart; print each `tx_done`.
@@ -143,7 +143,7 @@ def uart_cells(raw: bytes, bit_offset: int) -> bytes:
 
 
 def decode_io_frame(raw: bytes) -> bytes | None:
-    """The io frame (without CRC) inside the `rx_len` raw bytes behind a sync word, at any bit alignment, or
+    """The io frame (without CRC) inside the `rx_capture_bytes` raw bytes behind a sync word, at any bit alignment, or
     None. A candidate needs the length its CTRL0 declares (plus the 1W MAC trailer where it has one) and a
     valid io CRC behind it."""
     for bit_offset in range(UART_CELL_BITS):
@@ -176,7 +176,7 @@ def radio_params(args: argparse.Namespace) -> list[dict]:
 
 def event_mask(log: bool) -> dict:
     """The events a bench wants: frame starts and aborts (a gfsk radio has no bad-CRC frames)."""
-    return {"frame_start": True, "rx_abort": True, "log": log}
+    return {"rx_start": True, "rx_abort": True, "log": log}
 
 
 def tx_fields(radio: int, freq_hz: int, preamble: int, payload_hex: str, cca: int | None = None) -> dict:
@@ -311,7 +311,7 @@ def single_preamble(args: argparse.Namespace) -> int:
 
 def show_rx(message: conformance.Message, decode: bool) -> None:
     bench.show(message)
-    if decode and message.name == "rx":
+    if decode and message.name == "rx_frame":
         frame = decode_io_frame(bytes.fromhex(message.fields["payload"]))
         print(f"{'':12}  io frame: {frame.hex() if frame else 'none recovered'}")
 
@@ -453,7 +453,7 @@ def guard(peer, radio, args, log):
             if message is not None:
                 events.append(message)
         errors = [m for m in events if m.name == "error" and m.fields.get("cmd_seq") == seq]
-        old = [m for m in events if m.name == "rx" and m.fields["freq_hz"] == args.freq]
+        old = [m for m in events if m.name == "rx_frame" and m.fields["freq_hz"] == args.freq]
         ok = bool(old) and not errors
         passed += ok
         print(f"round {round_no}: {'PASS' if ok else 'FAIL'}: rx on the old frequency {len(old)}, "
@@ -507,7 +507,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--threshold", type=int, default=DEFAULT_CCA_THRESHOLD_DBM)
         p.add_argument("--sweep", action="store_true", help="cca: every threshold from -100 to -60 dBm")
         p.add_argument("--scan", action="store_true", help="listen: the idle scan instead of one frequency")
-        p.add_argument("--decode", action="store_true", help="listen: recover the io frame of every rx")
+        p.add_argument("--decode", action="store_true", help="listen: recover the io frame of every rx_frame")
         p.add_argument("--stats", action="store_true", help="listen: count events, print the stats at the end")
         p.add_argument("--ref-cmd", help="guard: the command that makes the reference radio transmit")
         p.add_argument("--after-ms", type=int, default=GUARD_DEFAULT_AFTER_MS, help="guard: rx_on this long after it")

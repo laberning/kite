@@ -151,7 +151,7 @@ void Radio::rx_on(uint32_t freq_hz, bool force) {
   if (mode_ == Mode::TX || (receiving_ && !force)) {
     if (mode_ == Mode::TX)
       after_tx_ = AfterTx::RX;
-    // A newer rx_on replaces the pending retune, and one to the frequency the radio is on cancels it.
+    // A newer rx_on replaces the waiting retune, and one to the frequency the radio is on cancels it.
     retune_pending_ = freq_hz != freq_hz_;
     pending_freq_hz_ = freq_hz;
     return;
@@ -212,7 +212,7 @@ void Radio::tx(uint8_t cmd_seq, const codec::Tx &command) {
   stop_scan_();
   const uint32_t now = env_.platform.now_us();
   if (receiving_)
-    abort_reception_(RxAbortReason::ABORTED_FOR_TX, now);
+    abort_reception_(RxAbortReason::TX_STARTED, now);
   retune_pending_ = false;  // the tx frequency is the current one from here on
   freq_hz_ = command.freq_hz;
   mode_ = Mode::TX;
@@ -232,11 +232,11 @@ void Radio::tx(uint8_t cmd_seq, const codec::Tx &command) {
   request.cca = command.cca();
   request.cca_threshold_dbm = command.cca_threshold_dbm;
   if (command.has_strobe()) {
-    strobe_.start(command.strobe, request, command.at_time() ? std::optional(command.t_main_us) : std::nullopt);
+    strobe_.start(command.strobe, request, command.at_time() ? std::optional(command.t_main_start_us) : std::nullopt);
     return;
   }
   // As soon as the radio can be on air (start latency, spec §5), or when the host asked.
-  request.start_us = command.at_time() ? command.t_main_us : now + hal_.info().tx_lead_us();
+  request.start_us = command.at_time() ? command.t_main_start_us : now + hal_.info().tx_lead_us();
   hal_.transmit(request);
 }
 
@@ -284,9 +284,9 @@ void Radio::on_preamble(uint32_t t_us) {
   awaiting_sync_ = true;
   frame_freq_hz_ = freq_hz_;
   env_.timers.arm(sync_timer_, t_us + config_.gfsk.effective_sync_timeout_us());
-  if ((env_.event_mask & bridle::event_mask::FRAME_START) != 0) {
-    env_.queue.event(MsgType::FRAME_START, codec::FrameEvent{index_, t_us, frame_freq_hz_,
-                                                             static_cast<uint8_t>(bridle::FrameStage::PREAMBLE)});
+  if ((env_.event_mask & bridle::event_mask::RX_START) != 0) {
+    env_.queue.event(MsgType::RX_START,
+                     codec::FrameEvent{index_, t_us, frame_freq_hz_, static_cast<uint8_t>(bridle::RxStage::PREAMBLE)});
   }
 }
 
@@ -308,9 +308,9 @@ void Radio::on_frame_start(uint32_t t_us, uint32_t end_deadline_us, uint8_t psdu
     env_.stats.rx_short++;
     return;
   }
-  if ((env_.event_mask & bridle::event_mask::FRAME_START) != 0) {
-    env_.queue.event(MsgType::FRAME_START,
-                     codec::FrameEvent{index_, t_us, frame_freq_hz_, static_cast<uint8_t>(bridle::FrameStage::SYNC)});
+  if ((env_.event_mask & bridle::event_mask::RX_START) != 0) {
+    env_.queue.event(MsgType::RX_START,
+                     codec::FrameEvent{index_, t_us, frame_freq_hz_, static_cast<uint8_t>(bridle::RxStage::SYNC)});
   }
 }
 
@@ -323,28 +323,28 @@ void Radio::on_frame_end(const hal::RxFrame &frame) {
     finish_reception_(false);
     return;
   }
-  const bool bad = frame.crc == bridle::CrcState::BAD;
+  const bool bad = frame.fcs == bridle::FcsState::BAD;
   if (bad) {
-    env_.stats.rx_crc_err++;
+    env_.stats.rx_fcs_bad++;
   } else {
     env_.stats.rx_ok++;  // a frame the radio has no check for (gfsk_raw) is delivered as it came
   }
-  if (!bad || (env_.event_mask & bridle::event_mask::CRC_ERROR_RX) != 0) {
-    codec::Rx rx;
+  if (!bad || (env_.event_mask & bridle::event_mask::RX_FCS_BAD) != 0) {
+    codec::RxFrame rx;
     rx.radio = index_;
-    rx.t_us = frame.t_us;
+    rx.t_sync_us = frame.t_sync_us;
     rx.freq_hz = frame.freq_hz;
     rx.rssi_dbm = frame.rssi_dbm;
     rx.lqi = frame.lqi;
-    rx.crc = static_cast<uint8_t>(frame.crc);
+    rx.fcs = static_cast<uint8_t>(frame.fcs);
     rx.payload = frame.psdu;
     rx.payload_len = frame.len;
-    env_.queue.event(MsgType::RX, rx);
+    env_.queue.event(MsgType::RX_FRAME, rx);
     env_.logger.log(LogLevel::INFO, "rx %u B on %" PRIu32 " Hz rssi %d %s", frame.len, frame.freq_hz, frame.rssi_dbm,
                     bad ? "bad fcs" : "ok");
     if (frame.has_end) {  // how long the port took: sets the end-of-frame margin (docs/testing.md)
       env_.logger.log(LogLevel::DEBUG, "rx end %" PRIu32 " us after sync, told %" PRIu32 " us later",
-                      frame.end_us - frame.t_us, env_.platform.now_us() - frame.end_us);
+                      frame.end_us - frame.t_sync_us, env_.platform.now_us() - frame.end_us);
     }
   }
   finish_reception_(false);

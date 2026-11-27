@@ -59,13 +59,13 @@ void SimRadio::on_air_end(const SimAir::Frame &frame, bool collided) {
   if (collided)
     psdu[0] = static_cast<uint8_t>(psdu[0] ^ 0xFFU);  // garbled: the FCS check then fails
   hal::RxFrame rx;
-  rx.t_us = static_cast<uint32_t>(frame.sync_us);
+  rx.t_sync_us = static_cast<uint32_t>(frame.sync_us);
   rx.freq_hz = frame.freq_hz;
   rx.psdu = psdu.data();
   rx.len = static_cast<uint8_t>(psdu.size());
   rx.rssi_dbm = frame.level_dbm;
   rx.lqi = static_cast<uint8_t>(std::clamp((frame.level_dbm + 100) * 4, 0, 255));
-  rx.crc = SimAir::fcs_ok(psdu) ? bridle::CrcState::OK : bridle::CrcState::BAD;
+  rx.fcs = SimAir::fcs_ok(psdu) ? bridle::FcsState::OK : bridle::FcsState::BAD;
   events_->on_frame_end(index_, rx);
 }
 

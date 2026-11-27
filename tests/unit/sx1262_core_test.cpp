@@ -40,17 +40,17 @@ constexpr uint8_t READ_BUFFER = 0x1E;
 class Sx1262UnderTheCore : public ::testing::Test {
  public:
   Sx1262UnderTheCore()
-      : core(kite::core::DeviceInfo{"0.0.0-test", "test-board", ::bridle::ChipId::NRF52840, 0}, platform),
+      : core(kite::core::DeviceInfo{"0.0.0-test", "test-board", ::bridle::Chip::NRF52840, 0}, platform),
         port(spi, platform, kite::ports::sx1262::Board{}) {
     core.add_radio(port);
     core.set_profile(0, ::bridle::PhyProfile::GFSK_RAW);
     kite::core::GfskParams applied;
     EXPECT_TRUE(core.check_gfsk(0, io868::params(250000), applied));
     core.set_gfsk(0, applied);
-    spi.reply(GET_RX_BUFFER, {0, 0, io868::RX_LEN, 0x80});
+    spi.reply(GET_RX_BUFFER, {0, 0, io868::RX_CAPTURE_BYTES, 0x80});
     spi.reply(GET_PACKET_STATUS, {0, 0, 0, 144, 150});
     Bytes frame{0, 0, 0};
-    frame.insert(frame.end(), io868::RX_LEN, 0xA5);
+    frame.insert(frame.end(), io868::RX_CAPTURE_BYTES, 0xA5);
     spi.reply(READ_BUFFER, frame);
     core.rx_on(0, io868::CH2, false);
     run();
@@ -118,11 +118,11 @@ TEST_F(Sx1262UnderTheCore, AnRxScanBehindAFrameWaitsAndTheChipIsNotTouchedUntilT
   EXPECT_EQ(core.state(0), RadioState::SCAN);
 }
 
-TEST_F(Sx1262UnderTheCore, ARetuneBehindAFrameWaitsAndAGetRssiBehindItIsBusyAtOnce) {
+TEST_F(Sx1262UnderTheCore, ARetuneBehindAFrameWaitsAndAGetRssiBehindItIsRadioBusyAtOnce) {
   edge(10000, m::IRQ_PREAMBLE_DETECTED | m::IRQ_SYNC_WORD_VALID);
   spi.clear_log();
   core.rx_on(0, io868::CH3, false);
-  EXPECT_TRUE(core.command_waiting(0)) << "the dispatcher answers get_rssi `busy` while this holds";
+  EXPECT_TRUE(core.command_waiting(0)) << "the dispatcher answers get_rssi `radio_busy` while this holds";
   at(11000);
   EXPECT_TRUE(spi.frames_with(SET_RF_FREQUENCY).empty());
 }
@@ -136,9 +136,9 @@ TEST_F(Sx1262UnderTheCore, AGetRssiRightAfterARetuneIsAnsweredWhenTheNewFrequenc
   run();                                  // the retune
   EXPECT_TRUE(drain().empty());
   EXPECT_TRUE(core.reading_pending());
-  at(1000000 + m::RX_START_US + m::RSSI_SETTLE_US - 1);
+  at(1000000 + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US - 1);
   EXPECT_TRUE(drain().empty());
-  at(1000000 + m::RX_START_US + m::RSSI_SETTLE_US);
+  at(1000000 + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US);
   const auto replies = drain();
   ASSERT_EQ(replies.size(), 1U);
   EXPECT_EQ(replies[0].msg_type, static_cast<uint8_t>(MsgType::RSSI));
@@ -157,7 +157,7 @@ TEST_F(Sx1262UnderTheCore, AReadingDuringAScanWithTheShortestDwellIsTakenFreshAn
     scan.dwell_us = 200;  // shorter than the receiver's start-up and settle
     return scan;
   }());
-  run();  // the receiver starts on the first frequency at t = 0 and is trusted from RX_START_US + RSSI_SETTLE_US
+  run();  // the receiver starts on the first frequency at t = 0 and is trusted from RX_ON_LATENCY_US + RSSI_SETTLE_US
   platform.advance_to(150);
   core.request_rssi(0, 9);
   spi.clear_log();
@@ -165,11 +165,11 @@ TEST_F(Sx1262UnderTheCore, AReadingDuringAScanWithTheShortestDwellIsTakenFreshAn
   at(205);  // the dwell is over (200), the receiver is not settled yet
   EXPECT_TRUE(spi.frames_with(SET_RF_FREQUENCY).empty()) << "the dwell is extended: no retune restarts the receiver";
   EXPECT_TRUE(drain().empty());
-  at(m::RX_START_US + m::RSSI_SETTLE_US + 5);
+  at(m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US + 5);
   const auto replies = drain();
   ASSERT_EQ(replies.size(), 1U) << "answered by the reading of the receiver that was already listening";
   EXPECT_EQ(replies[0].msg_type, static_cast<uint8_t>(MsgType::RSSI));
-  at(m::RX_START_US + m::RSSI_SETTLE_US + 10);
+  at(m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US + 10);
   EXPECT_FALSE(spi.frames_with(SET_RF_FREQUENCY).empty()) << "the scan goes on with the next frequency";
 }
 

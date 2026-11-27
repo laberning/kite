@@ -56,7 +56,7 @@ TEST(ProfileGfsk, TheLongestSyncWaitOutlastsTheLongestPreambleThe868BridgeSends)
 }
 
 TEST(ProfileGfsk, TheRequiredParamBitsAreDistinctAndCoverTheFour) {
-  EXPECT_EQ(required::BITRATE | required::FDEV | required::SYNC_WORD | required::RX_LEN, required::ALL);
+  EXPECT_EQ(required::BITRATE | required::FDEV | required::SYNC_WORD | required::RX_CAPTURE_BYTES, required::ALL);
   EXPECT_EQ(required::ALL, 0x0F);
 }
 

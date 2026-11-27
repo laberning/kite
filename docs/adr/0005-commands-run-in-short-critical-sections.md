@@ -10,7 +10,7 @@ check failed) and the timer interrupt (a strobe slot, the RX end timeout) report
 the same radio. Left alone they race: a `tune` could land between the SFD interrupt and the code that
 records that a frame is arriving, and two writers could interleave in the event queue.
 
-The host also reads the order of events as a fact (spec §6): `rx`, `rx_abort` and `tx_done` appear
+The host also reads the order of events as a fact (spec §6): `rx_frame`, `rx_abort` and `tx_done` appear
 in the order they happened on air.
 
 ## Options considered
@@ -64,7 +64,7 @@ in the order they happened on air.
   longest section began and ended, so a value over the budget is mapped to its source with `addr2line`.
 - Nothing inside a section blocks or waits. Encoding and link writes happen outside it.
 - `CoreEvents` callbacks and timer callbacks already run in interrupt context, so they take no lock.
-  They put `rx`, `rx_abort`, `frame_start` and `tx_done` into the event queue in the order they
+  They put `rx_frame`, `rx_abort`, `rx_start` and `tx_done` into the event queue in the order they
   happen; the single FIFO turns that into the order the host sees.
 - The simulator's `enter_critical()` does nothing: it runs on one thread, so the same core code
   is correct there without a second path.

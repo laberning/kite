@@ -112,7 +112,8 @@ class Prose(unittest.TestCase):
 
     def test_a_plans_vocabulary_is_caught_in_code_and_pages_but_not_for_a_cortex_or_the_agent_notes(self):
         files = {"README.md": "# K\nShip it.\n",
-                 "src/a.cpp": "// the Cortex-M4 core\n// fixed in step 12 of the plan\n// see plan §2.4, F-6 and Q3\n",
+                 "src/a.cpp": "// the Cortex-M4 core\n// fixed in step 12 of the plan\n// see plan §2.4 and F-6\n"
+                              "// the bench check Q3 confirms it\n",
                  "src/b.h": "/// Phase 2 adds a radio. Milestone M7.\n",
                  "AGENTS.md": "Phase 1 and M7 are for the agent.\n"}
         with Repo(files) as repo:
@@ -121,6 +122,7 @@ class Prose(unittest.TestCase):
         self.assertNotIn("src/a.cpp:1", err)  # Cortex-M4
         self.assertIn("src/a.cpp:2", err)
         self.assertIn("src/a.cpp:3", err)
+        self.assertNotIn("src/a.cpp:4", err)  # Q3 is a conformance check of the spec
         self.assertIn("src/b.h:1", err)
         self.assertNotIn("AGENTS.md", err)
 

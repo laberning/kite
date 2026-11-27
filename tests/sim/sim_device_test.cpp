@@ -174,7 +174,7 @@ TEST(SimDevice, AnEventAfterEveryClockEventRunsTheMainLoop) {
   SimDevice device;
   command(device, 0, MsgType::HELLO, 1);
   written(device, 0);
-  // configure and listen on channel 15, then a frame: the rx is written when the frame ends.
+  // configure and listen on channel 15, then a frame: the rx_frame is written when the frame ends.
   command(device, 0, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
   command(device, 0, MsgType::RX_ON, 3, {0, 0x40, 0x90, 0x8A, 0x90, 0});
   written(device, 0);
@@ -183,7 +183,7 @@ TEST(SimDevice, AnEventAfterEveryClockEventRunsTheMainLoop) {
   device.clock().advance_to(start + 10000);
   const auto messages = written(device, 0);
   ASSERT_EQ(messages.size(), 1U);
-  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::RX));
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::RX_FRAME));
 }
 
 TEST(SimDevice, StopOnOutputEndsTheAdvanceAtTheFirstWrite) {
@@ -227,7 +227,7 @@ TEST(SimDevice, TheBootReadyListsTheTwoRadiosOfTheSpecsDualBandVector) {
   std::vector<uint8_t> vector_body(vector.decoded + 2, vector.decoded + vector.decoded_len - 2);
   kite::codec::Ready expected;
   ASSERT_TRUE(kite::codec::decode(vector_body.data(), vector_body.size(), expected));
-  EXPECT_EQ(ready.chip_id, expected.chip_id);  // the MCU's chip id
+  EXPECT_EQ(ready.mcu, expected.mcu);  // the MCU's chip id
   EXPECT_EQ(ready.caps & ::bridle::device_caps::CONCURRENT_RADIOS, 0U);
   const auto radios = radios_of(ready);
   const auto expected_radios = radios_of(expected);
@@ -241,7 +241,7 @@ TEST(SimDevice, TheBootReadyListsTheTwoRadiosOfTheSpecsDualBandVector) {
   EXPECT_EQ(radios[1].band_max_hz, expected_radios[1].band_max_hz);
   EXPECT_EQ(radios[1].tx_power_min_dbm, expected_radios[1].tx_power_min_dbm);
   EXPECT_EQ(radios[1].tx_power_max_dbm, expected_radios[1].tx_power_max_dbm);
-  EXPECT_EQ(radios[1].max_payload, expected_radios[1].max_payload);
+  EXPECT_EQ(radios[1].max_payload_bytes, expected_radios[1].max_payload_bytes);
   EXPECT_EQ(radios[1].caps, expected_radios[1].caps);
 }
 
@@ -257,7 +257,7 @@ TEST(SimDevice, TheGfskRawRadioAdvertisesTheSx1262ModelAndTheOtherTheNrf52840) {
   const kite::hal::RadioInfo gfsk = kite::models::sx1262::radio_info();
   EXPECT_EQ(radios[1].caps, gfsk.caps);
   EXPECT_EQ(radios[1].band_min_hz, gfsk.band_min_hz);
-  EXPECT_EQ(radios[1].max_payload, gfsk.max_payload);
+  EXPECT_EQ(radios[1].max_payload_bytes, gfsk.max_payload_bytes);
 }
 
 TEST(SimDevice, TheIo868SetupIsAnsweredWithTheSpecsAckByteForByte) {
@@ -294,7 +294,7 @@ uint8_t cause_of(const Wire &ready) { return ready.body.back(); }
 void start_strobe(SimDevice &device, size_t link) {
   command(device, link, MsgType::HELLO, 1);
   command(device, link, MsgType::SET_PARAMS, 2, {0, 0x04, 1, 0, 0x01, 1, 0x56});
-  command(device, link, MsgType::TX, 3, kite::test::vector_body("tx_io_wake_strobe"));
+  command(device, link, MsgType::TX, 3, kite::test::vector_body("tx_io2g4_wake_strobe"));
   device.clock().advance(100'000);
   device.poll();
 }

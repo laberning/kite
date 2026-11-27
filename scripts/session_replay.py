@@ -13,7 +13,7 @@ A recording from a test of Home IO Control's driver names its radios by index in
 co-processor it ran against (one `gfsk_raw` radio as radio 0); the simulator is the dual-band
 board, so a command's `radio` is mapped to the simulator's radio with the same profile. Compared per
 command: the kind of every reply (`params_ack`, `tx_done`, `error`, ...) and, for `params_ack`, the
-applied values. Events that carry no `cmd_seq` (`rx`, `frame_start`) depend on the air, which a
+applied values. Events that carry no `cmd_seq` (`rx_frame`, `rx_start`) depend on the air, which a
 replay does not feed, and are not compared. `--dry-run` prints the commands a replay would send and
 opens nothing. Dependency: PyYAML.
 """
@@ -58,7 +58,7 @@ def radio_map(recorded: list[dict], simulated: list[dict]) -> dict[int, int]:
 
 
 def remapped(command: dict, mapping: dict[int, int]) -> dict:
-    """The command's fields with `radio` pointing at the simulator's radio (device-wide scope stays)."""
+    """The command's fields with `radio` pointing at the simulator's radio (device scope stays)."""
     fields = dict(command["fields"])
     if "radio" in fields and fields["radio"] in mapping:
         fields["radio"] = mapping[fields["radio"]]

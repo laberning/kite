@@ -8,7 +8,7 @@
 /// device is dual-band. Oracles, checked on everything the device writes:
 ///  - nothing crashes, reads out of bounds or trips an `assert` (ASan, UBSan, the core's own asserts);
 ///  - every message decodes with the codec, as a message the co-processor may send;
-///  - the event counter of each link is continuous, and restarts at 0 with a boot `ready`;
+///  - the message counter of each link is continuous, and restarts at 0 with a boot `ready`;
 ///  - after the script, with the host reading again and time run on, every command that needs a reply
 ///    got exactly one (spec §3.1), unless a reset came after it.
 /// Seeded from the spec vectors by `scripts/fuzz_seeds.py`.
@@ -48,7 +48,7 @@ constexpr uint8_t AIR_GFSK_FLAG = 0x20;
 /// Preamble bytes per unit of the preamble field of a `gfsk_raw` air record.
 constexpr uint16_t GFSK_PREAMBLE_UNIT = 4;
 /// The most payload bytes of a `gfsk_raw` air record.
-constexpr size_t GFSK_MAX_PAYLOAD = 100;
+constexpr size_t GFSK_MAX_PAYLOAD_BYTES = 100;
 /// Simulated time, in µs, per unit of an `advance` record.
 constexpr uint64_t TIME_UNIT_US = 16;
 /// How long the script may leave the device to itself at the end, in µs: longer than the longest
@@ -121,7 +121,7 @@ class Harness {
       }
       case 3:  // a frame on the air: channel, start offset, then a PSDU, or for gfsk_raw a preamble, flags, payload
         if (len >= 4 && (payload[0] & AIR_GFSK_FLAG) != 0) {
-          const size_t payload_len = std::min(len - 4, GFSK_MAX_PAYLOAD);
+          const size_t payload_len = std::min(len - 4, GFSK_MAX_PAYLOAD_BYTES);
           device_.air().add_frame(SimAir::gfsk_frame(GFSK_CHANNELS[payload[0] % 4],
                                                      device_.clock().now_us() + payload[1], GFSK_BITRATE,
                                                      static_cast<uint16_t>(1 + payload[2] * GFSK_PREAMBLE_UNIT),
@@ -190,14 +190,14 @@ class Harness {
   }
 
   /// What a command of @p type needs, judged as the dispatcher does: by type, then by whether the body
-  /// decodes (a body that does not is answered `bad_length`, one reply, whatever the type).
+  /// decodes (a body that does not is answered `malformed`, one reply, whatever the type).
   static Need need_of(uint8_t type, const uint8_t *body, size_t len) {
     const bool known = kite::codec::visit_body(type, body, len, [](const auto &) {});
     switch (static_cast<MsgType>(type)) {
       case MsgType::SOFT_RESET:
       case MsgType::ENTER_BOOTLOADER:
         // A valid one is acked and then reboots: the boot clears what is pending, so the ack may or may not be
-        // matched; one that does not decode is answered `bad_length`.
+        // matched; one that does not decode is answered `malformed`.
         return known ? Need::AT_MOST_1 : Need::ONE;
       default:
         return Need::ONE;  // every other command, and a type a host may not send, gets exactly one reply
@@ -250,7 +250,7 @@ class Harness {
     if (is_ready && cmd_seq == 0 && message.seq == 0) {
       boot_seen();
     } else if (expected_counter_[link] >= 0 && message.seq != expected_counter_[link]) {
-      std::abort();  // the event counter skipped or repeated a value
+      std::abort();  // the message counter skipped or repeated a value
     }
     expected_counter_[link] = (message.seq + 1) % 256;
     if (::bridle::is_reply(message.msg_type)) {  // every reply starts with the `cmd_seq` of its command

@@ -11,8 +11,8 @@
    about change by design.
 
 3. **Working vocabulary.** No tracked file but the agent instructions names an
-   implementation plan's phases, milestones, steps, gates, findings or questions ("phase 2", "M7", "step 12",
-   "gate A", "F-6", "Q3", "plan §2.4"): those mean nothing to a reader of the repository. Applies to code
+   implementation plan's phases, milestones, steps, gates or findings ("phase 2", "M7", "step 12",
+   "gate A", "F-6", "plan §2.4"): those mean nothing to a reader of the repository. Applies to code
    comments and scripts as well as pages.
 
 Both of the first two take an inline allowlist keyed by "path:substring". Run via `make docs-prose-check`,
@@ -37,8 +37,10 @@ HISTORY_RE = re.compile(
     re.I,
 )
 # A plan's own vocabulary. "Cortex-M4" is not a milestone: a letter, digit or hyphen may not come before "M".
+# "Q3" is not in the list: `Q<n>` names a conformance check of the 802.15.4 profile (spec §11), so a plan's
+# question label cannot be told from one.
 WORKING_RE = re.compile(
-    r"(?<![-\w])M[0-9]+(?!\w)|\bphase [0-9]|\bstep [0-9]+\b|\bgate [AB]\b|\bF-[0-9]+\b|\bQ[0-9]+\b|plan §",
+    r"(?<![-\w])M[0-9]+(?!\w)|\bphase [0-9]|\bstep [0-9]+\b|\bgate [AB]\b|\bF-[0-9]+\b|plan §",
     re.I,
 )
 WORKING_EXEMPT = ("AGENTS.md", "tests/corpus/", "scripts/check-docs-prose.py", "scripts/check_docs_test.py", "LICENSE")

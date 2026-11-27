@@ -83,7 +83,7 @@ TEST_F(SimRadioTest, AFrameOnTheListenedFrequencyIsReceived) {
   EXPECT_EQ(events.ends[0].t_us, 1160U);
   EXPECT_EQ(events.ends[0].freq_hz, CH20);
   EXPECT_EQ(events.ends[0].rssi_dbm, -60);
-  EXPECT_EQ(events.ends[0].crc, ::bridle::CrcState::OK);
+  EXPECT_EQ(events.ends[0].fcs, ::bridle::FcsState::OK);
   EXPECT_EQ(events.ends[0].bytes, SimAir::with_fcs(PSDU14));
 }
 
@@ -166,7 +166,7 @@ TEST_F(SimRadioTest, ABadFcsIsDeliveredAndReportedBad) {
   send(CH20, 1000, true);
   clock.advance_to(5000);
   ASSERT_EQ(events.ends.size(), 1U);
-  EXPECT_EQ(events.ends[0].crc, ::bridle::CrcState::BAD);
+  EXPECT_EQ(events.ends[0].fcs, ::bridle::FcsState::BAD);
   EXPECT_EQ(events.ends[0].bytes.size(), 16U);
 }
 
@@ -177,7 +177,7 @@ TEST_F(SimRadioTest, OverlappingFramesCollideTheFirstArrivesGarbledAndTheSecondI
   clock.advance_to(10000);
   EXPECT_EQ(events.starts.size(), 1U);  // locked onto the first only
   ASSERT_EQ(events.ends.size(), 1U);
-  EXPECT_EQ(events.ends[0].crc, ::bridle::CrcState::BAD);
+  EXPECT_EQ(events.ends[0].fcs, ::bridle::FcsState::BAD);
 }
 
 TEST_F(SimRadioTest, ALaterFrameIsReceivedNormallyAfterACollision) {
@@ -187,7 +187,7 @@ TEST_F(SimRadioTest, ALaterFrameIsReceivedNormallyAfterACollision) {
   send(CH20, 5000);
   clock.advance_to(10000);
   ASSERT_EQ(events.ends.size(), 2U);
-  EXPECT_EQ(events.ends[1].crc, ::bridle::CrcState::OK);
+  EXPECT_EQ(events.ends[1].fcs, ::bridle::FcsState::OK);
 }
 
 TEST_F(SimRadioTest, ATruncatedFrameStartsButNeverEnds) {
@@ -429,7 +429,7 @@ TEST_F(SimRadioTest, ThenRxListensAgainAfterTheRampUpAndWithoutItTheRadioIdles) 
   send(CH20, 704 + ramp() + ::kite::models::nrf52840::RX_SYNC_LEAD_US - 160);
   clock.advance_to(5000);
   ASSERT_EQ(events.ends.size(), 1U);
-  EXPECT_EQ(events.ends[0].crc, ::bridle::CrcState::OK);
+  EXPECT_EQ(events.ends[0].fcs, ::bridle::FcsState::OK);
 
   SimClock clock2;
   SimAir air2(clock2);
@@ -460,7 +460,7 @@ TEST_F(SimRadioTest, ARadioDoesNotHearItsOwnTransmissionButAnotherDoes) {
   clock.advance_to(5000);
   EXPECT_TRUE(events.ends.empty());
   ASSERT_EQ(other_events.ends.size(), 1U);
-  EXPECT_EQ(other_events.ends[0].crc, ::bridle::CrcState::OK);
+  EXPECT_EQ(other_events.ends[0].fcs, ::bridle::FcsState::OK);
   EXPECT_EQ(other_events.ends[0].bytes, SimAir::with_fcs(PSDU14));
 }
 

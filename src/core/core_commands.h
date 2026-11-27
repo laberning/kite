@@ -5,7 +5,7 @@
 /// what it may ask the core about its radios while validating.
 /// @ingroup kite_core
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/codec/messages.h"
 #include "core/profile_gfsk.h"
 #include "hal/radio_hal.h"
@@ -52,7 +52,7 @@ struct RadioConfig {
   int8_t tx_power_dbm{0};  ///< The applied TX power.
   GfskParams gfsk;         ///< The gfsk_raw params, meaningful when @ref profile is `gfsk_raw`.
   /// True when every param the profile requires before `tx`/`rx_on` is set (spec §4): the SFD on
-  /// 802.15.4, the bit rate, deviation, sync word and `rx_len` on gfsk_raw.
+  /// 802.15.4, the bit rate, deviation, sync word and `rx_capture_bytes` on gfsk_raw.
   [[nodiscard]] bool configured() const {
     if (!profile_set)
       return false;
@@ -101,7 +101,7 @@ class RadioCommands {
   /// Checks the `gfsk_raw` params @p wanted for @p radio without changing anything: the dispatcher has
   /// checked every range of spec §4, and this asks the radio's port whether the chip can do the values.
   /// @param[out] applied @p wanted with the port's `rx_bw_hz`.
-  /// @return false when the port cannot (the dispatcher answers `param_range`).
+  /// @return false when the port cannot (the dispatcher answers `out_of_range`).
   [[nodiscard]] virtual bool check_gfsk(uint8_t radio, const GfskParams &wanted, GfskParams &applied) const = 0;
   /// Sets the `gfsk_raw` params of @p radio to @p applied, which check_gfsk() produced. Cannot fail.
   virtual void set_gfsk(uint8_t radio, const GfskParams &applied) = 0;
@@ -109,7 +109,7 @@ class RadioCommands {
   virtual int8_t set_tx_power(uint8_t radio, int8_t requested_dbm) = 0;
   /// Sets the development-build param `test_fcs_xor` on @p radio (see hal::RadioHal::set_test_fcs_xor()).
   virtual void set_test_fcs_xor(uint8_t radio, uint16_t mask) = 0;
-  /// Sets the device-wide `event_mask` (only the defined bits).
+  /// Sets the device-scope `event_mask` (only the defined bits).
   virtual void set_event_mask(uint8_t mask) = 0;
   /// Takes the protocol state back to what a boot leaves (spec §2.1, host link takeover and release): a
   /// transmission in progress stops without a `tx_done`, every radio is idle and unconfigured, and
@@ -120,11 +120,11 @@ class RadioCommands {
 
   /// `rx_on` (spec §3.1): receive on @p freq_hz. A different frequency than the radio's is a retune,
   /// now with @p force and otherwise once no frame is arriving and no transmission is under way; a
-  /// newer `rx_on` replaces a pending retune and one to the current frequency cancels it. It ends a scan.
+  /// newer `rx_on` replaces a waiting retune and one to the current frequency cancels it. It ends a scan.
   virtual void rx_on(uint8_t radio, uint32_t freq_hz, bool force) = 0;
-  /// `idle`: stop receiving, scanning and any pending retune.
+  /// `idle`: stop receiving, scanning and any waiting retune.
   virtual void idle(uint8_t radio) = 0;
-  /// `tx`: send. The radio is not transmitting (`busy` was checked). The reply is a later
+  /// `tx`: send. The radio is not transmitting (`radio_busy` was checked). The reply is a later
   /// `tx_done` or `error(channel_busy)`.
   virtual void tx(uint8_t radio, uint8_t cmd_seq, const codec::Tx &command) = 0;
   /// `rx_scan`: receive while cycling through the list.

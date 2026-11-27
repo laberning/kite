@@ -62,7 +62,7 @@ bool decode(const uint8_t *value, size_t len, RadioDescriptor &out) {
   out.band_max_hz = r.u32();
   out.tx_power_min_dbm = r.s8();
   out.tx_power_max_dbm = r.s8();
-  out.max_payload = r.u8();
+  out.max_payload_bytes = r.u8();
   out.max_preamble_bytes = r.u16();
   out.strobe_jitter_us = r.u16();
   out.caps = r.u32();
@@ -78,7 +78,7 @@ bool encode(const RadioDescriptor &in, ByteWriter &w) {
   w.u32(in.band_max_hz);
   w.s8(in.tx_power_min_dbm);
   w.s8(in.tx_power_max_dbm);
-  w.u8(in.max_payload);
+  w.u8(in.max_payload_bytes);
   w.u16(in.max_preamble_bytes);
   w.u16(in.strobe_jitter_us);
   w.u32(in.caps);
@@ -157,7 +157,7 @@ bool decode(const uint8_t *body, size_t len, Tx &out) {
   out.flags = r.u8();
   out.preamble_bytes = r.u16();
   if (out.at_time())
-    out.t_main_us = r.u32();
+    out.t_main_start_us = r.u32();
   if (out.cca())
     out.cca_threshold_dbm = r.s8();
   if (out.has_strobe()) {
@@ -180,7 +180,7 @@ bool encode(const Tx &in, ByteWriter &w) {
   w.u8(in.flags);
   w.u16(in.preamble_bytes);
   if (in.at_time())
-    w.u32(in.t_main_us);
+    w.u32(in.t_main_start_us);
   if (in.cca())
     w.s8(in.cca_threshold_dbm);
   if (in.has_strobe()) {
@@ -242,7 +242,7 @@ bool decode(const uint8_t *body, size_t len, Ready &out) {
   out.cmd_seq = r.u8();
   out.proto_major = r.u8();
   out.proto_minor = r.u8();
-  out.chip_id = r.u16();
+  out.mcu = r.u16();
   out.caps = r.u32();
   return read_tlvs(r, out.info);
 }
@@ -250,7 +250,7 @@ bool encode(const Ready &in, ByteWriter &w) {
   w.u8(in.cmd_seq);
   w.u8(in.proto_major);
   w.u8(in.proto_minor);
-  w.u16(in.chip_id);
+  w.u16(in.mcu);
   w.u32(in.caps);
   write_tlvs(in.info, w);
   return w.ok();
@@ -295,24 +295,24 @@ bool encode(const FrameEvent &in, ByteWriter &w) {
   return w.ok();
 }
 
-bool decode(const uint8_t *body, size_t len, Rx &out) {
+bool decode(const uint8_t *body, size_t len, RxFrame &out) {
   ByteReader r(body, len);
   out.radio = r.u8();
-  out.t_us = r.u32();
+  out.t_sync_us = r.u32();
   out.freq_hz = r.u32();
   out.rssi_dbm = r.s8();
   out.lqi = r.u8();
-  out.crc = r.u8();
+  out.fcs = r.u8();
   out.payload = read_counted(r, out.payload_len);
   return r.done();
 }
-bool encode(const Rx &in, ByteWriter &w) {
+bool encode(const RxFrame &in, ByteWriter &w) {
   w.u8(in.radio);
-  w.u32(in.t_us);
+  w.u32(in.t_sync_us);
   w.u32(in.freq_hz);
   w.s8(in.rssi_dbm);
   w.u8(in.lqi);
-  w.u8(in.crc);
+  w.u8(in.fcs);
   write_counted(w, in.payload, in.payload_len);
   return w.ok();
 }

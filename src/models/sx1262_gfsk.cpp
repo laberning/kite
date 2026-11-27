@@ -70,12 +70,12 @@ hal::RadioInfo radio_info() {
   info.band_max_hz = BAND_MAX_HZ;
   info.tx_power_min_dbm = TX_POWER_MIN_DBM;
   info.tx_power_max_dbm = TX_POWER_MAX_DBM;
-  info.max_payload = MAX_PAYLOAD;
-  info.chip = bridle::ChipId::SX1262;
+  info.max_payload_bytes = MAX_PAYLOAD_BYTES;
+  info.chip = bridle::Chip::SX1262;
   info.caps = bridle::radio_caps::RX_SCAN | bridle::radio_caps::CCA;
   info.max_preamble_bytes = MAX_PREAMBLE_BYTES;
   info.ramp_up_us = RAMP_UP_US;
-  info.rssi_ready_us = RX_START_US + RSSI_SETTLE_US;
+  info.rssi_ready_us = RX_ON_LATENCY_US + RSSI_SETTLE_US;
   return info;
 }
 
@@ -135,11 +135,11 @@ bool apply_gfsk(const hal::GfskConfig &wanted, hal::GfskConfig &applied) {
     return false;
   applied.rx_bw_hz = bandwidth.hz;
   // Everything the port programs from a complete set must exist: it cannot refuse later (spec §4).
-  if (applied.bitrate_bps != 0 && applied.fdev_hz != 0 && applied.sync_len != 0 && applied.rx_len != 0) {
+  if (applied.bitrate_bps != 0 && applied.fdev_hz != 0 && applied.sync_len != 0 && applied.rx_capture_bytes != 0) {
     uint8_t modulation[MODULATION_PARAMS_BYTES];
     uint8_t packet[PACKET_PARAMS_BYTES];
     return modulation_params(applied, modulation) &&
-           packet_params(applied, bridle::profile_gfsk_raw::STANDARD_PREAMBLE_BYTES, applied.rx_len, packet);
+           packet_params(applied, bridle::profile_gfsk_raw::STANDARD_PREAMBLE_BYTES, applied.rx_capture_bytes, packet);
   }
   return true;
 }

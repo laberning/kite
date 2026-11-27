@@ -97,7 +97,7 @@ class Airtime(unittest.TestCase):
 
 def coded_frame(frame: bytes, bit_offset: int = 0, tail: int = 6) -> bytes:
     """What the radio reports for `frame`: its CRC appended, UART-coded (start 0, data LSB first, stop 1), shifted
-    by `bit_offset` bits and followed by noise-free filler, in `rx_len` = 48 bytes."""
+    by `bit_offset` bits and followed by noise-free filler, in `rx_capture_bytes` = 48 bytes."""
     data = frame + bench868.io_crc(frame).to_bytes(2, "little")
     bits = [1] * bit_offset
     for byte in data:
@@ -252,8 +252,8 @@ class Run(unittest.TestCase):
 
     def test_listen_decode_prints_the_recovered_frame(self):
         def hears_a_frame(link):
-            link._emit("rx", {"radio": 1, "t_us": 1000, "freq_hz": 868_950_000, "rssi_dbm": -60, "lqi": 0,
-                              "crc": "not_checked", "payload": coded_frame(FRAME, 3).hex()})
+            link._emit("rx_frame", {"radio": 1, "t_sync_us": 1000, "freq_hz": 868_950_000, "rssi_dbm": -60, "lqi": 0,
+                              "fcs": "not_checked", "payload": coded_frame(FRAME, 3).hex()})
         _, out, _, _ = self._run("listen", "--seconds", "0.05", "--decode", link=ScriptedCoprocessor(on_rx_on=hears_a_frame))
         self.assertIn(f"io frame: {FRAME.hex()}", out)
 
@@ -281,8 +281,8 @@ class Run(unittest.TestCase):
 
     def test_guard_counts_the_rounds_that_received_on_the_old_frequency(self):
         def frame_on_old_frequency(link):
-            link._emit("rx", {"radio": 1, "t_us": 1000, "freq_hz": 868_950_000, "rssi_dbm": -60, "lqi": 0,
-                              "crc": "not_checked", "payload": "00" * 48})
+            link._emit("rx_frame", {"radio": 1, "t_sync_us": 1000, "freq_hz": 868_950_000, "rssi_dbm": -60, "lqi": 0,
+                              "fcs": "not_checked", "payload": "00" * 48})
         _, out, link, _ = self._run("guard", "--rounds", "2", "--after-ms", "1",
                                     link=ScriptedCoprocessor(on_retune=frame_on_old_frequency))
         self.assertIn("guard: 2 of 2", out)

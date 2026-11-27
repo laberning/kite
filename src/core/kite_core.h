@@ -43,7 +43,7 @@ class KiteCore final : public RadioCommands, public hal::CoreEvents {
   /// Adds a host link. @return its index, or `HostLinks::NO_LINK` when both are added.
   uint8_t add_link(hal::LinkHal &link);
 
-  /// Announces the boot: stages the unsolicited `ready` (event counter 0) on every link.
+  /// Announces the boot: stages the unsolicited `ready` (message counter 0) on every link.
   void start();
   /// One main-loop pass: takes commands from the links, writes queued events to the host link. A build that
   /// measures the `get_rssi` reply (RssiProbe) also logs the reading it answered since the last pass.

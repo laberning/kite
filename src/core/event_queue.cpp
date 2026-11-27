@@ -4,7 +4,7 @@
 
 #include "core/event_queue.h"
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/codec/messages.h"
 
 #include <cstring>

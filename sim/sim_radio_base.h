@@ -41,12 +41,12 @@ class SimRadioBase : public hal::RadioHal, public SimAir::Receiver {
  public:
   /// The timing a model gives a radio, all in µs.
   struct Timing {
-    uint32_t rx_start_us;      ///< From receive() to listening.
-    uint32_t rx_after_tx_us;   ///< From the end of a frame sent with `then_rx` to listening.
-    uint32_t cca_settle_us;    ///< From transmit() to the start of the channel check's window, at the earliest.
-    uint32_t cca_window_us;    ///< How long the check measures; it reads the peak over it. 0: one instant.
-    uint32_t cca_to_start_us;  ///< From a clear reading to the first preamble bit on air, at the earliest.
-    uint32_t rssi_settle_us;   ///< From the receiver listening to a reading that is trusted (a `get_rssi`).
+    uint32_t rx_on_latency_us;  ///< From receive() to listening.
+    uint32_t rx_after_tx_us;    ///< From the end of a frame sent with `then_rx` to listening.
+    uint32_t cca_settle_us;     ///< From transmit() to the start of the channel check's window, at the earliest.
+    uint32_t cca_window_us;     ///< How long the check measures; it reads the peak over it. 0: one instant.
+    uint32_t cca_to_start_us;   ///< From a clear reading to the first preamble bit on air, at the earliest.
+    uint32_t rssi_settle_us;    ///< From the receiver listening to a reading that is trusted (a `get_rssi`).
   };
 
   [[nodiscard]] const hal::RadioInfo &info() const override { return info_; }

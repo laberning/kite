@@ -153,7 +153,7 @@ clean-sim:
 
 # === The simulator and the conformance run ===================================
 # kite-sim is the core on the simulated world (sim/), driven over the control channel of spec
-# §11.1. It builds in its own object tree with development log levels (KITE_LOG_LEVEL 4), so check C16
+# §11.1. It builds in its own object tree with development log levels (KITE_LOG_LEVEL 4), so check C8
 # has logs to drop; the unit tests keep the release level.
 SIM_BUILD_DIR := build/sim
 SIM_BIN := $(SIM_BUILD_DIR)/kite-sim
@@ -177,7 +177,7 @@ sim:
 
 # The Bridle conformance runner (`bridle-conformance`) drives the simulator through every check and scenario, and the
 # result must be exactly the expected one (a check that turns into a skip fails); the trace it
-# leaves is then checked against every rule a trace can show, except `heartbeat`: check C14 leaves the host link
+# leaves is then checked against every rule a trace can show, except `heartbeat`: check C7 leaves the host link
 # silent for over 60 s on purpose, to see it expire (spec §2.1), and the runner is the one host whose trace may.
 conformance-sim: sim tools
 	$(TOOLS_VENV)/bin/bridle-conformance --expect tests/conformance_sim_expected.txt --sim $(SIM_BIN) --trace $(SIM_TRACE)
@@ -245,7 +245,7 @@ BOARDS := itsybitsy_nrf52840 xiao_nrf52840 xiao_nrf52840_sx1262 feather_nrf52840
 BOARD ?= itsybitsy_nrf52840
 UF2_FILE = .pio/build/$(BOARD)/firmware.uf2
 UF2_DRIVE ?=
-# KITE_DEV=1 builds a development firmware: every log level (KITE_LOG_LEVEL 4, so check C16 can see
+# KITE_DEV=1 builds a development firmware: every log level (KITE_LOG_LEVEL 4, so check C8 can see
 # `log` events) and the development-only vendor params. Release builds send errors and warnings only.
 KITE_DEV ?=
 # KITE_LOG_LEVEL=2 with KITE_DEV=1 builds the development firmware at the release log level: the critical

@@ -55,7 +55,7 @@ void SimRadioBase::receive(uint32_t freq_hz) {
   abandon_();
   mode_ = Mode::RX;
   freq_hz_ = freq_hz;
-  rx_ready_us_ = clock_.now_us() + timing_.rx_start_us;
+  rx_ready_us_ = clock_.now_us() + timing_.rx_on_latency_us;
   on_tuned_();
   schedule_rssi_();
 }

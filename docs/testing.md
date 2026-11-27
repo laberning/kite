@@ -31,26 +31,26 @@ simulated clock.
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
 | Check or scenario | `make conformance-sim` | Kite's C++ tests as well |
 |---|---|---|
-| C1, C9, C11, C17 (link only) | yes | dispatcher tests: every vector, every check order stage |
-| C2, C3, C4 (SFD, FCS, TX) | yes, on the simulated air | radio and simulator tests |
-| C5 (strobe) and the strobe scenarios | yes | strobe tests: both io vectors, late and skipped slots; white-box drift test |
-| C6, C7, C8 (turnaround, retune guard, ordering) | yes | radio tests, one per rule |
-| C10, C16 (overflow, debug text) | yes: the host stops reading, the simulator's link buffer fills | event queue tests; white-box accounting tests |
-| C13 (scan) | yes | scan tests |
-| C14 (two links) | yes, on the simulator's second link | host link tests |
-| C15 (clear-channel check) | yes | radio tests |
-| C12 (codec) | offline, in the runner | codec tests, against the generated vector header |
-| C19 (short frames) and the short-frame scenarios | yes: a strobe of 510 short frames and the bad-FCS scenario | radio tests: a frame below `rx_min_psdu` raises no event and counts in `rx_short`, and still holds a retune and restarts the scan hold; dispatcher tests: range, `unsupported` on `gfsk_raw`, reset by `phy_profile`; simulated radio tests: the PHR length reaches `on_frame_start` |
-| C18 (single-radio activity) | yes: scenario `single_radio_activity` on the dual-band simulator | core tests: a command to one radio idles the other, and the radio addressed last receives |
+| C1, C3, C5, C9 (link only) | yes | dispatcher tests: every vector, every check order stage |
+| Q1, Q2, Q3 (SFD, FCS, TX) | yes, on the simulated air | radio and simulator tests |
+| Q4 (strobe) and the strobe scenarios | yes | strobe tests: both io vectors, late and skipped slots; white-box drift test |
+| Q5, Q6, C2 (turnaround, retune guard, ordering) | yes | radio tests, one per rule |
+| C4, C8 (overflow, debug text) | yes: the host stops reading, the simulator's link buffer fills | event queue tests; white-box accounting tests |
+| Q7 (scan) | yes | scan tests |
+| C7 (two links) | yes, on the simulator's second link | host link tests |
+| Q8 (clear-channel check) | yes | radio tests |
+| C6 (codec) | offline, in the runner | codec tests, against the generated vector header |
+| Q9 (short frames) and the short-frame scenarios | yes: a strobe of 510 short frames and the bad-FCS scenario | radio tests: a frame below `rx_min_psdu` raises no event and counts in `rx_short`, and still holds a retune and restarts the scan hold; dispatcher tests: range, `unsupported` on `gfsk_raw`, reset by `phy_profile`; simulated radio tests: the PHR length reaches `on_frame_start` |
+| C10 (single-radio activity) | yes: scenario `single_radio_activity` on the dual-band simulator | core tests: a command to one radio idles the other, and the radio addressed last receives |
 | F1 (modem params) | yes (link only) | dispatcher tests: the setup vector, every range, `unsupported` on the wrong profile; model tests of the register values |
 | F2, F3 (TX bytes, preamble) and the `gfsk_raw` transmit scenario | yes, on the simulated air | SX1262 model tests (the packet params count the preamble in bits); a white-box test of a 4096-byte preamble's airtime |
-| F4 (RX) | yes | simulated radio tests: exactly `rx_len` bytes, noise after a short frame, the capture ending `rx_len` bytes after the sync word, collisions |
+| F4 (RX) | yes | simulated radio tests: exactly `rx_capture_bytes` bytes, noise after a short frame, the capture ending `rx_capture_bytes` bytes after the sync word, collisions |
 | F5, F6 (preamble timeout, retune guard) | yes | radio tests: the preamble rows of the spec §9 table; a white-box test of a sync timeout and a scan hop due in the same µs |
 | F7 (scan) | yes | simulated radio tests (an `rx_on` during, after, and out of a preamble); a white-box test of 100 random scan phases |
 | F8 (clear-channel check) | yes | simulated radio tests: the check's settle and ramp inside the start-latency bound |
@@ -58,11 +58,11 @@ check's pass criterion; they cover what a check cannot observe.
 
 **What the simulator and the host tests cannot see.** `make conformance-sim` runs the checks against Kite's simulated
 radio, which does not run the nRF52840 port's register code, and the host tests run the port's decisions on models of
-its registers, not its timing. A change to a port's radio code is therefore not done until C15 and C20 have run on
+its registers, not its timing. A change to a port's radio code is therefore not done until Q8 and Q10 have run on
 hardware (the Bridle conformance runner against a reference radio, see [On hardware](#on-hardware)). The simulator
 never executes port code, so a regression in a port's arming path passes every host test and the simulator's
-conformance run and shows only on the board: the conformance carrier of C15 and C20 sends 32-byte frames every 1340 µs, which arms every strobe slot at its earliest
-start with the core's 20 µs arming margin as the whole budget, where C5's frames leave about 600 µs, so C15 and C20 are
+conformance run and shows only on the board: the conformance carrier of Q8 and Q10 sends 32-byte frames every 1340 µs, which arms every strobe slot at its earliest
+start with the core's 20 µs arming margin as the whole budget, where Q4's frames leave about 600 µs, so Q8 and Q10 are
 the checks that fail first when time is spent between two slots. The host tests count the hardware steps of that path
 (`Nrf52840StrobeThroughTheGate` runs a 433-slot strobe and its main frame), and a development build reports the time it
 takes (`slot gap`, see the development-build fields below); read it after any change to `radio_802154.cpp`'s transmit
@@ -75,19 +75,19 @@ runner against it and then lints the trace the run left. The runner prints one l
 scenario:
 
 ```text
-C5                                               PASS  510 frames every 1000.0 µs, drift 0.0 µs, main frame after 1036.0 µs
+Q4                                               PASS  510 frames every 1000.0 µs, drift 0.0 µs, main frame after 1036.0 µs
 F2                                               PASS  sync word 57fd99 and 16 payload bytes at 38400 b/s
 scenario short_strobe_slot_times                 PASS  1 event(s) as expected, 9 transmission(s)
 ```
 
-A `FAIL` line names the rule that broke. A `SKIP` line says why. C7, F6 and C18 have no criterion of
+A `FAIL` line names the rule that broke. A `SKIP` line says why. Q6, F6 and C10 have no criterion of
 their own: each passes when the scenarios that cover it do. After the results the runner compares them
 with [`tests/conformance_sim_expected.txt`](../tests/conformance_sim_expected.txt), which names every
 check and scenario with its status, and for a skip the first words of the reason. Any difference is
 printed as `differs from …` and fails the run: a check that turned into a skip, a scenario that went
 missing, a new check nobody listed. Then `bridle-session check` reads the trace
 (`build/sim/conformance.trace`) and prints one line per violation of the rules a trace can show:
-event counter, replies, ordering, times, strobe accounting, forced retunes.
+message counter, replies, ordering, times, strobe accounting, forced retunes.
 
 ## Adding a check
 
@@ -103,7 +103,7 @@ A check is a specification matter, so it starts in the [Bridle repository](https
 
 ## Development builds
 
-`make build KITE_DEV=1` builds a firmware for the bench. It sends every log level (check C16 needs
+`make build KITE_DEV=1` builds a firmware for the bench. It sends every log level (check C8 needs
 `log` events), measures the longest critical section ([development.md](development.md#firmware-on-the-bench)),
 and accepts one vendor param that the spec leaves to vendors (ids `0x80` to `0xFF`):
 
@@ -111,10 +111,10 @@ and accepts one vendor param that the spec leaves to vendors (ids `0x80` to `0xF
 |---|---|---|---|
 | `0x80` | `test_fcs_xor` | `u16`, little-endian | The FCS of the next frame the radio transmits is XORed with the value, then the param is 0 again. |
 
-A conformance bench needs it on its reference radio: check C3 sends a frame with a wrong FCS, and a
+A conformance bench needs it on its reference radio: check Q2 sends a frame with a wrong FCS, and a
 radio with a hardware FCS cannot send one on its own. The nRF52840 port computes the FCS of that one
 frame in software and switches the hardware CRC off for it. It is a `set_params` TLV on a radio with
-an 802.15.4 radio, applied atomically with the rest of its `set_params`, which is answered `busy` while that radio
+an 802.15.4 radio, applied atomically with the rest of its `set_params`, which is answered `radio_busy` while that radio
 transmits. A release build, and a `gfsk_raw` radio (which has no FCS), answer it `unsupported`, so a runner that
 finds the answer skips the check with the reason.
 
@@ -124,11 +124,11 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
-link must be strong: with the boards further apart the received level was about 40 dB lower and C5, C13 and C15 failed for it), plus a
+link must be strong: with the boards further apart the received level was about 40 dB lower and Q4, Q7 and Q8 failed for it), plus a
 3.3 V USB-UART adapter that sends a clean 1 Mbaud (see [development.md](development.md#firmware-on-the-bench)) wired to the DUT's UART pins
 ([development.md](development.md#firmware-on-the-bench)): the adapter's RX to the board's TX, its TX
 to the board's RX, grounds joined. Under WSL2 attach every USB device with usbipd first
@@ -136,7 +136,7 @@ to the board's RX, grounds joined. Under WSL2 attach every USB device with usbip
 dependencies once: `pip install pyserial pyyaml`.
 
 **Firmware.** Flash the **reference radio with a development build** (`make uf2 KITE_DEV=1 BOARD=…`):
-check C3 needs its param `0x80` (above). Flash the DUT with the build under test: a development build
+check Q2 needs its param `0x80` (above). Flash the DUT with the build under test: a development build
 for the first run, a release build for the second.
 
 **Runs.** From the repository root. Name the boards by their `/dev/serial/by-id/` paths (the
@@ -148,18 +148,18 @@ DUT=/dev/serial/by-id/usb-Adafruit_ItsyBitsy_nRF52840_Express_…-if00
 REF=/dev/serial/by-id/usb-Seeed_Studio_XIAO_nRF52840_…-if00
 COMMON="--boot-timeout-s 20 --path-loss-db 35"
 
-# Link-only checks over USB, then over the UART (the adapter): C1, C9, C11, C17. Add `--baud N` to
+# Link-only checks over USB, then over the UART (the adapter): C1, C3, C5, C9. Add `--baud N` to
 # a UART run when the DUT was built with KITE_UART_BAUD=N (a host or adapter that cannot run 1 Mbaud)
-bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C9,C11,C17
-bridle-conformance --port /dev/ttyUSB0 --checks C1,C9,C11,C17
+bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C3,C5,C9
+bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9
 
 # The air-side checks, with the second board as the reference radio
 bridle-conformance --port $DUT --ref-port $REF $COMMON \
-    --checks C2,C3,C4,C5,C6,C8,C10,C13,C15,C16
+    --checks Q1,Q2,Q3,Q4,Q5,C2,C4,Q7,Q8,C8
 
-# C14, the two links: the DUT's USB port is --port, its UART is --port2. The binding lasts until a
+# C7, the two links: the DUT's USB port is --port, its UART is --port2. The binding lasts until a
 # reset: after a UART run, reset the DUT through the UART (`soft_reset`) before one that starts on USB
-bridle-conformance --port $DUT --ref-port $REF --port2 /dev/ttyUSB0 $COMMON --checks C14
+bridle-conformance --port $DUT --ref-port $REF --port2 /dev/ttyUSB0 $COMMON --checks C7
 
 # The same with a release build on the DUT
 bridle-conformance --port $DUT --ref-port $REF $COMMON --release-build
@@ -167,13 +167,13 @@ bridle-conformance --port $DUT --ref-port $REF $COMMON --release-build
 
 Then swap the boards' roles (the other board as the DUT) and run again. `--path-loss-db` is the loss
 between the two antennas: measure it once (the reference radio sends at +8 dBm, the DUT reports
-`rssi`; the difference is the loss; 35 dB with the boards 3 cm apart) and pass it. A value that is too low for the real distance makes C15 fail with `expected error(channel_busy), got a tx_done`: the runner sends the carrier only that far above the threshold, and it arrives below it. C10 and C16 hold the
+`rssi`; the difference is the loss; 35 dB with the boards 3 cm apart) and pass it. A value that is too low for the real distance makes Q8 fail with `expected error(channel_busy), got a tx_done`: the runner sends the carrier only that far above the threshold, and it arrives below it. C4 and C8 hold the
 host's reading by dropping DTR while RTS stays high, which a USB co-processor sees and a UART does not, so they run
 over USB; a close drops both lines and releases the board (spec §2.1).
 Over USB the `boot_handshake` scenario is skipped (the port re-enumerates past its 2 s deadline); the
 UART run judges it.
 
-**Signal readings.** Check C20 (802.15.4) and F10 (`gfsk_raw`) hold a port to the fresh `get_rssi` of spec §3.1: a
+**Signal readings.** Check Q10 (802.15.4) and F10 (`gfsk_raw`) hold a port to the fresh `get_rssi` of spec §3.1: a
 reading right after a retune, right after a send, on a channel listened on for a long time and during an `rx_scan`
 must see a carrier that is on the air from the moment the command arrives. A board has no way to make that carrier for
 a radio of the other band, so `--ref-cmd COMMAND` names a program that does: the runner calls
@@ -183,12 +183,12 @@ above the check's threshold. The reply bound the checks judge against is the one
 the build is pinned to; while the table says "to be measured" the runner reports the slowest reply and does not judge it.
 
 ```bash
-# C20 on the ItsyBitsy (an 802.15.4 radio) with an external carrier on 2450 MHz and no reference board
-bridle-conformance --port $ITSY --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks C20
+# Q10 on the ItsyBitsy (an 802.15.4 radio) with an external carrier on 2450 MHz and no reference board
+bridle-conformance --port $ITSY --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks Q10
 # F10 on the XIAO with the Wio-SX1262 (its gfsk_raw radio) with the same hook on 868.95 MHz
 bridle-conformance --port $XIAO --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks F10
-# C20 with the second board as the reference radio (it sends the 802.15.4 carrier itself)
-bridle-conformance --port $ITSY --ref-port $XIAO_PLAIN $COMMON --checks C20
+# Q10 with the second board as the reference radio (it sends the 802.15.4 carrier itself)
+bridle-conformance --port $ITSY --ref-port $XIAO_PLAIN $COMMON --checks Q10
 ```
 
 `$CARRIER_CMD` is whatever starts and stops a carrier in the lab (a program that takes the frequency in Hz and
@@ -209,7 +209,7 @@ changes, and `make unit-test-probe` runs the whole suite with the probe compiled
 | Case | What it asks | What makes it the worst case |
 |---|---|---|
 | `retune` | `rx_on` to the other frequency and `get_rssi` in one write | the reading is asked for in the same pass that starts the retune, so it waits for the receiver |
-| `send` | a `tx` with `then_rx`, then a `get_rssi` timed by a feedback loop to land about 200 µs behind the end of the transmission on the board's clock; after a `busy` answer another `get_rssi` follows at once, until the port answers a reading | the reading is asked as early as the radio accepts it; a command that lands inside the transmission is refused `busy`, counted, and moves the next round's first ask later. The table counts the `busy` answers and gives the time after the end of the transmission (median, 99th percentile, maximum, on the board's clock) at which the readings that followed a `busy` were answered: how long the port answers `busy` after a transmission, too long by at most the host's round trip between the last `busy` and the next ask |
+| `send` | a `tx` with `then_rx`, then a `get_rssi` timed by a feedback loop to land about 200 µs behind the end of the transmission on the board's clock; after a `radio_busy` answer another `get_rssi` follows at once, until the port answers a reading | the reading is asked as early as the radio accepts it; a command that lands inside the transmission is refused `radio_busy`, counted, and moves the next round's first ask later. The table counts the `radio_busy` answers and gives the time after the end of the transmission (median, 99th percentile, maximum, on the board's clock) at which the readings that followed a `radio_busy` were answered: how long the port answers `radio_busy` after a transmission, too long by at most the host's round trip between the last `radio_busy` and the next ask |
 | `long` | a `get_rssi` after the radio listened on one frequency for 500 ms | the settled receiver, the fastest case |
 | `scan` | an `rx_scan` over two frequencies with the shortest dwell (200 µs), then a `get_rssi` | the dwell is shorter than the receiver's start-up and settle on both radios, so the scan extends it once for the reading |
 | `settled_carrier`, `retune_carrier`, `send_carrier`, `retune_delay` (802.15.4 only, with `--ref-port` or `--ref-cmd`) | the same carrier on the air before the command, read on a settled channel (the control), right after a retune, right after a send | correctness: every reading is first checked to have been taken with the carrier on the air for its whole span (the reference board's own window, moved to the host clock after the train ended; a `--ref-cmd` carrier from its `start` to its stop) and a reading that was not is counted apart as "carrier not on", never as blind; then a reading is blind when it is more than 6 dB below the settled median, and the table also counts the readings below the `tx_cca` threshold; at a bench distance where the carrier is weak only the first count says anything about the firmware. `retune_delay` asks twice after a retune, with the first reading in the retune's own write and the second after a host wait of 0 to 20 ms, and prints, for each wait, the level difference and the second reading's delay on the board's clock over the pairs the carrier covered |
@@ -225,11 +225,11 @@ scripts/rssi_reply.py --port $XIAO --radio 868 --rounds 500 --trace build/bench/
 The last line of each run is the largest `prev` over every reading: the measured maximum. The bound the spec states is
 that figure plus a margin the specification's owner chooses. The `send` row also prints the maximum over the readings
 asked within 1 ms after the end of the transmission, which are the ones that wait for the radio. A PC cannot time a command to a few hundred µs over USB and its latency is unknown, so the `send` case does not
-use a fixed delay: each round's `busy` answer or reading (with its answer time against the transmission's `tx_done` on
+use a fixed delay: each round's `radio_busy` answer or reading (with its answer time against the transmission's `tx_done` on
 the board's own clock) corrects the next round's delay, so the loop settles on the end of the transmission whatever the
 latency. The table prints how many readings were asked within 1 ms behind the end and the worst `prev` among them; a
 run in which that number is 0 did not measure "right after a send".
-In the carrier cases the radio listens on the carrier's frequency and reports every carrier frame as an `rx` event, so
+In the carrier cases the radio listens on the carrier's frequency and reports every carrier frame as an `rx_frame` event, so
 the link is never quiet while the carrier lasts; the cases wait a fixed 10 ms after the carrier starts and match replies
 by `cmd_seq`, they never wait for silence.
 
@@ -269,7 +269,7 @@ were set apart.
 The settled level was −64 dBm (median) in each run. Together with the 60 µs of `RSSI_LISTEN_US`, 10 µs is the smallest
 swept settle whose readings match the settled level on average (2 of 80 pairs still read low); the constant is that value plus 50 %, as for the SX1262's settle below: 15 µs,
 which equals the datasheet's figure. The probe's own `pass`/`prev` maxima, which the same runs print, give the bound of
-the reading time. The reading deadline takes the release's `RSSI_REPLY_US` per profile as its bound, so `core::reading::BOUNDS_ARE_PLACEHOLDERS` is false.
+the reading time. The reading deadline takes the release's `GET_RSSI_REPLY_US` per profile as its bound, so `core::reading::BOUNDS_ARE_PLACEHOLDERS` is false.
 
 The probe's `pass` and `prev` are spans of the main loop and say nothing about how long interrupts were masked. The
 critical-section budget of [ADR 0005](adr/0005-commands-run-in-short-critical-sections.md) is measured by a development
@@ -301,7 +301,7 @@ reads `longest us/runs`: the longest run in µs and how many runs were measured,
   the radio's lead (the 40 µs ramp-up and the 20 µs the core allows for arming), so a slot whose gap after the frame
   before it is shorter than that lead plus the handler's time before the core reads the clock goes out late, and its
   lateness adds up over the train until a slot is skipped. The conformance carrier (32-byte frames every 1340 µs) leaves
-  a gap of 60 µs, exactly the lead, so every one of its slots is late by that handler time; C5's frames leave about
+  a gap of 60 µs, exactly the lead, so every one of its slots is late by that handler time; Q4's frames leave about
   600 µs. The gap the port needs is in [Architecture](architecture.md#the-least-gap-between-two-strobe-slots).
 - `tx ends N of M, short now S max L`: the frames of the last transmission train (a strobe or a single frame) against
   the `END` events the radio itself raised for them, counted by a hardware counter (TIMER4, fed by a PPI channel that is
@@ -358,7 +358,7 @@ counting every frame at both ends, 400 to 1500 trains per point.
 - **A remaining floor.** At a strong signal on the quietest channel one frame in 3000 to 14 000 is lost
   without a trace: the receiver reports no frame start, no abort and no bad FCS, and the sender reports it sent
   and not late. Both boards behave alike in both directions, and the losses are spread evenly over a
-  train. A single missing frame in C5, C13 or C16 is therefore a rerun, not yet a verdict; one that
+  train. A single missing frame in Q4, Q7 or C8 is therefore a rerun, not yet a verdict; one that
   repeats on the same trial or channel is worth a look. Nordic's errata do not explain it: [110] (packets
   lost in 802.15.4 mode, avoided by disabling the radio after every packet) is listed for engineering A
   silicon only, and [254] concerns designs with an external front end.
@@ -368,7 +368,7 @@ broke. A `SKIP` that starts `a frame … ahead is sooner than the reference radi
 `two frames closer than …` or `the reference radio is not a development build` is a limit of the bench,
 not of the DUT: it says what to change. The scenarios with air traffic are skipped: only the
 simulator places frames to the µs. Timing a few µs apart is judged on the boards' own timestamps
-(`t_us`), never on when a message reached the PC; C15's start latency allows the link's latency on
+(`t_us`), never on when a message reached the PC; Q8's start latency allows the link's latency on
 top of the 1 ms of the spec, since the PC can only time the command, not its arrival.
 
 **The critical section.** A development build reports the longest critical section it has seen as a
@@ -382,24 +382,24 @@ Open: on the ItsyBitsy nRF52840 board the development build's critical-section r
 the firmware of protocol 0.8, although the image contains the reporter; the cause is not found. The XIAO nRF52840
 board's figures on the same chip and code (59 µs and 68 µs) stand for the port.
 
-**The independent confirmation** (spec §11, the first port of a profile): C2, C4 and C5 are repeated
+**The independent confirmation** (spec §11, the first port of a profile): Q1, Q3 and Q4 are repeated
 with a receiver that is not Kite. `scripts/bench.py` is the PC side:
 
 ```bash
-scripts/bench.py listen --port /dev/ttyACM0 --sfd 0x56 --trace listen.trace   # C2: which frames are reported
-scripts/bench.py send   --port /dev/ttyACM0 --payload 01696f0a00fedcba123456000103 --trace c4.trace   # C4
-scripts/bench.py send   --port /dev/ttyACM0 --strobe --trace c5.trace          # C5: the 510-frame strobe
+scripts/bench.py listen --port /dev/ttyACM0 --sfd 0x56 --trace listen.trace   # Q1: which frames are reported
+scripts/bench.py send   --port /dev/ttyACM0 --payload 01696f0a00fedcba123456000103 --trace c4.trace   # Q3
+scripts/bench.py send   --port /dev/ttyACM0 --strobe --trace c5.trace          # Q4: the 510-frame strobe
 ```
 
-`listen` prints every `frame_start` and `rx` (also those with a bad FCS); `send` prints the `tx_done`.
+`listen` prints every `rx_start` and `rx_frame` (also those with a bad FCS); `send` prints the `tx_done`.
 Run beside an 802.15.4 sniffer, a VELUX remote (SFD `0x56`: must be reported) and any Zigbee
-device (SFD `0xA7`: must not) settle C2; the sniffer's capture of Kite's own transmission settles C4
-(SFD, FCS, payload) and C5 (510 frames with the counter counting down by one from 509, 1000 µs apart,
+device (SFD `0xA7`: must not) settle Q1; the sniffer's capture of Kite's own transmission settles Q3
+(SFD, FCS, payload) and Q4 (510 frames with the counter counting down by one from 509, 1000 µs apart,
 then the main frame 1036 µs after the last). The trace files are in the format of spec §12.1:
 `bridle-session check c5.trace` lints them. Write the findings into the bench record.
 
 **Tests with one board, against a real system.** Three tests need no second radio, only a VELUX system
-within reach of the board. `scripts/bench.py listen --scan` runs the idle scan of vector `rx_scan_io_idle` and
+within reach of the board. `scripts/bench.py listen --scan` runs the idle scan of vector `rx_scan_io2g4_idle` and
 prints each event with its channel, so a remote's frames show which of channels 15, 20 and 25 it uses. The
 other two transmit, and Kite's scripts do not know an io frame: they are Home IO Control's
 `scripts/bench/io2g4.py`, which uses the same bring-up (`bridle.benchkit`) and its `scripts/corpus/protolib.py`
@@ -426,7 +426,7 @@ scripts/bench.py send --port /dev/ttyACM0 --cca-threshold -75 --repeat 20 --paus
 
 The second command must end with `0 tx_done, 20 channel_busy of 20`, each `channel_busy` with a level at or above
 the threshold. With the first board silent, the same command must end with `20 tx_done`. The detect's raw level
-converts to dBm at one dB per count above −92 dBm (`ed_dbm()` in `src/models/nrf52840_802154.h`); C15 checks
+converts to dBm at one dB per count above −92 dBm (`ed_dbm()` in `src/models/nrf52840_802154.h`); Q8 checks
 that the level it reports is plausible for its carrier.
 
 `poll` prints `REPLY` with the device's answer and the time from the end of the request to the start of the
@@ -466,14 +466,14 @@ on a XIAO with the Wio-SX1262, 0 dBm, boards 1 to 2 m apart:
 | `preamble_detect_bits` (16, set by the host) | `bench868.py listen --freq … --detect-bits N --seconds 600 --stats` on a quiet bench | 8 bits: 230 false preambles a minute; 16 bits: 2 to 4 a minute (28, 19 and 36 in 10 minutes on the three channels); 24 and 32 are refused (the detector must be shorter than the 24-bit sync word) |
 | `sync_timeout_us` (250 000 µs, set by the host) | `bench868.py listen --scan --decode --sync-timeout-us N`, 20 V3 frames with a 1024-byte preamble on each of the three channels | idle scan: 38 of 60 received at 20 000 µs (the receiver gives up 20 ms into a 213 ms preamble, hops on and misses the sync word), 59 of 60 at 250 000 µs. On one frequency both settings received 99 of 100, at 20 000 µs with about 10 `rx_abort` events per frame |
 | `RX_END_MARGIN_US` (3000 µs) | the development build logs `rx end N us after sync, told M us later`; 216 frames from the V3 | the end edge arrives 9731 to 10 318 µs after the sync edge (nominal 10 000), the port tells the core 361 to 415 µs after the edge; a 500 µs margin aborted 14 % of good frames |
-| `RX_START_US`, `POST_TX_SETTLE_US` | not measured | datasheet-level values |
+| `RX_ON_LATENCY_US`, `POST_TX_SETTLE_US` | not measured | datasheet-level values |
 
 `tests/corpus/sessions/` holds the sessions Home IO Control's driver records against a scripted
 co-processor on the 868 MHz band (boot and configuration of the dual-band board, an authenticated
 exchange, a start frame behind the long preamble). `make session-replay` sends the commands of each
 into the simulator and compares what it answers with what the recording's co-processor answered: the
-kind of every reply and the values `params_ack` applied. Events that depend on the air (`rx`,
-`frame_start`) are not compared. A recording of a host test pins what the host sends, not what a real board does, so
+kind of every reply and the values `params_ack` applied. Events that depend on the air (`rx_frame`,
+`rx_start`) are not compared. A recording of a host test pins what the host sends, not what a real board does, so
 it is no replacement for the bench. The files are copies of Home IO Control's `tests/corpus/sessions/bridle_868_*.yaml`;
 after a change of the 868 MHz setup there, copy them again and run `make session-replay`.
 
@@ -481,7 +481,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.8.0/README.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 
@@ -490,18 +490,18 @@ this repository's first commit; they cannot be checked out.
 
 | Run | Date | DUT build | Result | Notes |
 |---|---|---|---|---|
-| ItsyBitsy as DUT, XIAO as reference, release | 2026-10 | release, `0.0.0-dev+gf3a75d3` | C1 to C6, C8 to C11, C13, C15, C17 pass; C16 skipped (a release build sends no log events for that traffic) | `--release-build`, reference radio a development build, over USB |
-| ItsyBitsy as DUT, XIAO as reference, development | 2026-10 | development | C2, C3, C4, C6, C8, C10, C15, C16 pass; C5 and C13 pass in 3 of 3 runs | over USB, boards 3 cm apart, 35 dB path loss; a frame lost at random (C10, C4) in one run of 8 checks |
+| ItsyBitsy as DUT, XIAO as reference, release | 2026-10 | release, `0.0.0-dev+gf3a75d3` | C1 to C5, C9, Q1 to Q5, Q7, Q8 pass; C8 skipped (a release build sends no log events for that traffic) | `--release-build`, reference radio a development build, over USB |
+| ItsyBitsy as DUT, XIAO as reference, development | 2026-10 | development | Q1, Q2, Q3, Q5, C2, C4, Q8, C8 pass; Q4 and Q7 pass in 3 of 3 runs | over USB, boards 3 cm apart, 35 dB path loss; a frame lost at random (C4, Q3) in one run of 8 checks |
 | XIAO as DUT, ItsyBitsy as reference, release | 2026-10 | release, `0.0.0-dev+gf3a75d3` | the same checks pass; param `0x80` answered `unsupported`; no log level seen with `log` enabled | `--release-build`, over USB; the UART needs a 1 Mbaud peer and is not part of this run |
-| XIAO as DUT, ItsyBitsy as reference, development | 2026-10 | development | C1 to C4, C6, C8 to C11, C14 to C17 pass; C5 and C13 pass in 4 of 5 runs | over USB, plus the UART at 921600 baud; the failures are one missing frame (the remaining floor) |
-| UART link checks (C1, C9, C11, C17) and C14 over the adapter | 2026-10 | development, `KITE_UART_BAUD=921600` | pass, with `boot_handshake` | run at 921600 because an earlier 1 Mbaud failure was blamed on the adapter, which that run's USB probes may have caused; the 1 Mbaud UART is in the next row |
+| XIAO as DUT, ItsyBitsy as reference, development | 2026-10 | development | C1 to C5, C7 to C9, Q1 to Q3, Q5, Q8 pass; Q4 and Q7 pass in 4 of 5 runs | over USB, plus the UART at 921600 baud; the failures are one missing frame (the remaining floor) |
+| UART link checks (C1, C3, C5, C9) and C7 over the adapter | 2026-10 | development, `KITE_UART_BAUD=921600` | pass, with `boot_handshake` | run at 921600 because an earlier 1 Mbaud failure was blamed on the adapter, which that run's USB probes may have caused; the 1 Mbaud UART is in the next row |
 | Home IO Control on an ESP32-C3 as host, XIAO as DUT | 2026-10 | release, `0.0.0-dev+gba21ebf`, UART at 1 Mbaud | `hello`, `ready` and the configuration commands answered in 11 of 11 resets of the host, link errors 0; the XIAO also answered at 460800 and 921600 (development builds); the host's boot trace passes `bridle-session check` except for the first `hello`, which gets no reply because no reset line is wired | over the UART, ESP32-C3 SuperMini on GPIO21/GPIO20; the ItsyBitsy replayed a wake strobe and a captured KLR 200 frame, and the host received both (rssi -36 dBm); with the host polling, the ItsyBitsy recorded its strobe (256 frames, counter counting down, CRC ok) and main frames, and the recording passes `bridle-session check` |
-| ItsyBitsy as DUT, XIAO as reference, development, the measured wake train | 2026-10 | development, `0.0.0-dev+gd60a43b` | C5 passes (510 frames every 1000.0 µs, main frame after 1036.0 µs); `strobebench` 20 runs, 1 frame lost in 10 220; scan dwell, 900 short trains each at 1000 µs frame spacing: 1000 µs lost 140 whole trains, 1250 and 1500 µs none; `poll` against `respond` 3 of 3 replies; `execute --open` against `respond` 20 of 20 `DONE`; `listen --scan` shows frames of all three channels | over USB under WSL2, boards close together, `--path-loss-db 35`; the `execute` answer began 20 to 32 ms (median 24 ms) after the challenge ended; the scan runs lost 0.5 % of frames, mostly on 2425 MHz, the remaining floor |
-| XIAO with the Wio-SX1262 as DUT, ItsyBitsy as reference, development | 2026-10 | development, `0.0.0-dev+g5257dea` | C2, C3, C4, C6, C8, C10, C15 pass in 4 of 4 runs; C5 in 4 of 4; C13 in 3 of 4 (one strobe frame missing, the remaining floor) | over USB, boards close together, `--path-loss-db 35`; the 2.4 GHz checks with the SX1262 radio configured |
+| ItsyBitsy as DUT, XIAO as reference, development, the measured wake train | 2026-10 | development, `0.0.0-dev+gd60a43b` | Q4 passes (510 frames every 1000.0 µs, main frame after 1036.0 µs); `strobebench` 20 runs, 1 frame lost in 10 220; scan dwell, 900 short trains each at 1000 µs frame spacing: 1000 µs lost 140 whole trains, 1250 and 1500 µs none; `poll` against `respond` 3 of 3 replies; `execute --open` against `respond` 20 of 20 `DONE`; `listen --scan` shows frames of all three channels | over USB under WSL2, boards close together, `--path-loss-db 35`; the `execute` answer began 20 to 32 ms (median 24 ms) after the challenge ended; the scan runs lost 0.5 % of frames, mostly on 2425 MHz, the remaining floor |
+| XIAO with the Wio-SX1262 as DUT, ItsyBitsy as reference, development | 2026-10 | development, `0.0.0-dev+g5257dea` | Q1, Q2, Q3, Q5, C2, C4, Q8 pass in 4 of 4 runs; Q4 in 4 of 4; Q7 in 3 of 4 (one strobe frame missing, the remaining floor) | over USB, boards close together, `--path-loss-db 35`; the 2.4 GHz checks with the SX1262 radio configured |
 | 868 MHz transmit: XIAO with the Wio-SX1262 to a Heltec V3 | 2026-10 | development | a 12-byte io frame (source `C0FFEE`, preamble 48 bytes, 0 dBm), 20 sends on each of 868.25, 868.95 and 869.85 MHz: the V3 logged 20 of 20 on each, byte for byte | `bench868.py send --count 20 --io-frame …`; the V3 decodes the frame and checks its CRC before it logs it |
 | 868 MHz receive: Heltec V3 to the XIAO with the Wio-SX1262 | 2026-10 | development, commit `14fa859` | 50 frames on 868.95 MHz at 16-bit detection: 49 and 50 received and decoded in two runs | `ref868.py tx --preamble 48 --count 50`, `bench868.py listen --decode --detect-bits 16` |
 | 868 MHz transmit time and clear-channel check | 2026-10 | development, commit `20ae6a9` | `c` 643 to 650 µs over 40 transmissions; no carrier: 20 of 20 sent, carrier of −47 dBm: 20 of 20 `channel_busy` (level −46 dBm) | `bench868.py txtime`, `bench868.py cca --count 20`; the measurements above |
-| Not run | | | | the 868 MHz retune guard and idle scan against the reference radio, the 868 MHz radio behind a UART host, a soak, and C2, C4 and C5 against the independent sniffer |
+| Not run | | | | the 868 MHz retune guard and idle scan against the reference radio, the 868 MHz radio behind a UART host, a soak, and Q1, Q3 and Q4 against the independent sniffer |
 
 ## Bench record
 
@@ -513,31 +513,31 @@ result names the check it answers. The commands are under [On hardware](#on-hard
 
 | Date | Check | Result |
 |---|---|---|
-| 2026-10-04 | Flash and `ready` | `make upload` succeeded on the second run; `ready` reports chip `nrf52840_sx1262`, two radios, radio 1 `gfsk_raw` 863 to 870 MHz, TX −9 to +22 dBm, `max_payload` 147, the capabilities of the model, no `radio_fault` |
-| 2026-10-04 | C1, C9, C11, C17, F1 over USB | pass; `rx_bw_hz` is acknowledged as 117 300 Hz |
+| 2026-10-04 | Flash and `ready` | `make upload` succeeded on the second run; `ready` reports chip `nrf52840_sx1262`, two radios, radio 1 `gfsk_raw` 863 to 870 MHz, TX −9 to +22 dBm, `max_payload_bytes` 147, the capabilities of the model, no `radio_fault` |
+| 2026-10-04 | C1, C3, C5, C9, F1 over USB | pass; `rx_bw_hz` is acknowledged as 117 300 Hz |
 | 2026-10-04 | F2, TX bytes | 20 of 20 frames per channel (868.25, 868.95 and 869.85 MHz) received by the V3, which decodes the frame and checks its CRC with its own driver; every line is byte-identical to the frame sent |
 | 2026-10-04 | F3, preamble length | 40 transmissions at preambles of 8 to 4096 bytes: the time from `SetTx` to the end of the frame, minus the model's airtime, is 643 to 650 µs for every preamble and both frame lengths (spread 7 µs); the chip sends 208.33 µs per preamble byte. This is the chip's timer measured by the XIAO's, which come from the same family of crystal. An independent measurement with a software-defined radio is open |
 | 2026-10-04 | F4, receive | 50 frames from the V3 on 868.95 MHz: 49 and 50 of 50 received, 48 bytes each, `crc` `not_checked`, all decoded by the host's `find_uart_probe` |
-| 2026-10-05 | F7, scan | 30 frames with a 1024-byte preamble per channel from the V3: 30, 30 and 29 received, 89 of 90. The lost frame left no `frame_start` and no `rx_abort`: the receive floor that 2.4 GHz shows too |
+| 2026-10-05 | F7, scan | 30 frames with a 1024-byte preamble per channel from the V3: 30, 30 and 29 received, 89 of 90. The lost frame left no `rx_start` and no `rx_abort`: the receive floor that 2.4 GHz shows too |
 | 2026-10-05 | F6, retune guard | `tune` 100 ms into a 1024-byte preamble: 10 of 10 rounds received the frame on the old frequency and answered the `tune` without an error |
 | 2026-10-05 | F8, clear channel | no carrier: 20 of 20 transmitted; carrier at −47 dBm: 20 of 20 `channel_busy` with the level −46 dBm against the radio's own −47 dBm |
-| 2026-10-05 | 2.4 GHz after the second radio, with the development build at log level 2 | four runs of C2 to C6, C8, C10, C13, C15 at `--path-loss-db 55` against the ItsyBitsy: three fully green, one with a single missed frame in C13 (the receive floor) |
+| 2026-10-05 | 2.4 GHz after the second radio, with the development build at log level 2 | four runs of C2, C4, Q1 to Q5, Q7, Q8 at `--path-loss-db 55` against the ItsyBitsy: three fully green, one with a single missed frame in Q7 (the receive floor) |
 | 2026-10-05 | Critical sections | 66 µs after 335 s of scanning on radio 1 with 92 frames received and 6 aborts, at log level 2; 167 to 175 µs at log level 4, where the `info` and `debug` lines are formatted inside the section (ADR 0005) |
 | 2026-10-05 | UART host handshake | an ESP32-C3 host on D6/D7 at 1 Mbaud, 10 of 10 resets of the host with the XIAO freshly reset and its USB untouched: `ready` accepted, radio 1 selected, the 868 configuration acknowledged, no `link_in_use`, no link errors, no resync |
-| 2026-10-05 | Passive receive through the host | the V3 sent 17 frames with a 1024-byte preamble on each channel: the host's trace holds 51 of 51 `rx` events that decode to the frame |
+| 2026-10-05 | Passive receive through the host | the V3 sent 17 frames with a 1024-byte preamble on each channel: the host's trace holds 51 of 51 `rx_frame` events that decode to the frame |
 | 2026-10-05 | Hub on air, default wake-up preamble (1024 bytes) | a command to a `low_power` phantom: the V3 logged each of the three tries of the command and each of the three of the poll that followed. The host's send-to-`tx_done` time minus the airtime in the `tx_done` timestamps (the co-processor's own clock) is 4.1 to 4.3 ms for the 6 tries made before any command reached the host over the API, and 7.3 to 12.3 ms (median 8.3, 93 tries in three boots) for the tries made after one, with nothing streamed over WiFi in either; about 1.2 ms of it is the start latency and about 1 ms the UART. The host's cost after an API command is not isolated. No link timeout, no resync |
 | 2026-10-05 | Hub on air, `low_power_wake_preamble: 4096` | the same command: the V3 logged each of the two tries the engine sent; the engine stopped after two tries (2776 to 2799 ms against the 2500 ms budget); the send-to-`tx_done` time minus the airtime was 4.1 to 4.3 ms before any API command (4 tries); no link timeout, no resync. With the host's log streamed over WiFi at the same time the figure was 7 to 9 ms |
-| 2026-10-05 | Soak, 1 hour, an ESP32-C3 host with phantom devices | 3700 s of the host's trace from its boot: `link_err` 9 at the first and at the last of 62 `stats` answers, `rx_overflow` 0, `tx_err` 0, `log_dropped` 0, one `ready`, no resync, no `radio_fault`, no `error` event; `rx_ok` 57 to 160, `rx_abort` 34 to 160 (noise preambles). The session linter reports one `counter` gap (event 184, a `frame_start(sync)`, missing between 183 and 185); the host's own gap counter reads 0 afterwards, so the host received it and only its line is missing from the USB serial log. The gap lies 20 s after the co-processor's 32-bit µs clock wrapped |
+| 2026-10-05 | Soak, 1 hour, an ESP32-C3 host with phantom devices | 3700 s of the host's trace from its boot: `link_err` 9 at the first and at the last of 62 `stats` answers, `rx_overflow` 0, `tx_err` 0, `log_dropped` 0, one `ready`, no resync, no `radio_fault`, no `error` event; `rx_ok` 57 to 160, `rx_abort` 34 to 160 (noise preambles). The session linter reports one `counter` gap (event 184, a `rx_start(sync)`, missing between 183 and 185); the host's own gap counter reads 0 afterwards, so the host received it and only its line is missing from the USB serial log. The gap lies 20 s after the co-processor's 32-bit µs clock wrapped |
 | 2026-10-05 | `link_err` across host boots | ten boots of the C3 (an upload and nine resets over USB) after the soak's last `stats`, read a minute or more into some of them: the counter read 9, 14, 18, 20 and 21, a rise of 1 to 2 per boot where two readings are one boot apart (20, 21), and it stayed constant inside every run (20, 20, 20 and 21, 21, 21 over a minute; 9, 9 over the soak's hour). The rise is not attributed to a cause |
-| 2026-10-24 | Protocol 0.5 on the boards, 2.4 GHz: `conformance.py` over USB, an ItsyBitsy (release build) as the DUT and the XIAO (development build) as the reference radio, `--path-loss-db 35`, then the roles swapped | C1, C2, C3, C4, C5, C6, C8, C9, C10, C11, C13, C15 and C17 pass in both directions; the first run's C5 saw 509 of 510 frames and passed on two reruns (the single lost frame of the remaining floor above); C3 is skipped with the ItsyBitsy as the reference radio (a release build has no param `0x80`); C16 is skipped on both (the traffic sent no `log` event); the scenarios that need frames placed to the µs are skipped, as on every bench |
+| 2026-10-24 | Protocol 0.5 on the boards, 2.4 GHz: `conformance.py` over USB, an ItsyBitsy (release build) as the DUT and the XIAO (development build) as the reference radio, `--path-loss-db 35`, then the roles swapped | C1, Q1, Q2, Q3, Q4, Q5, C2, C3, C4, C5, Q7, Q8 and C9 pass in both directions; the first run's Q4 saw 509 of 510 frames and passed on two reruns (the single lost frame of the remaining floor above); Q2 is skipped with the ItsyBitsy as the reference radio (a release build has no param `0x80`); C8 is skipped on both (the traffic sent no `log` event); the scenarios that need frames placed to the µs are skipped, as on every bench |
 | 2026-10-24 | The longest critical section after a `gfsk_raw` setup (`bench868.py listen --log`, XIAO development build at `KITE_LOG_LEVEL=2`) | 59 µs (budget 100 µs, ADR 0005), the first `log` report after the `set_params` of the setup and the `rx_on` |
 | 2026-10-24 | A Home IO Control hub on an ESP32-C3 over the UART (protocol 0.5, `bridle_trace`) against `io2g4.py respond` on the ItsyBitsy | the status read of each poll and an authenticated `EXECUTE` and `STOP` were answered; `bridle-session check` on the hub's trace: no violation; link: 0 resyncs, 0 link errors, 0 counter gaps, 0 stale replies, 0 errors to unawaited commands. With the XIAO still bound to USB from a PC run the hub reports `link_in_use` and names the cause |
 | 2026-10-24 | The 868 MHz radio behind the C3 with two phantom devices | boot, then four exchanges of three tries each (a name and a status request to each of an always-alive node behind a 48-byte preamble and a low-power node behind the 1024-byte wake-up preamble): the 12 `tx` were each answered by one `tx_done`; the trace is the corpus session `bridle_868_hardware_phantom_exchanges`. The Heltec V3 on 868.95 MHz, in a second boot of the same set-up, logged all 12 tries byte for byte (3 × status and 3 × name to the always-alive node, 3 × name and 3 × status with the low-power flag to the other) |
-| 2026-10-24 | 868 MHz `then_rx` turnaround (the bound is 1000 µs): the V3 sends a preamble for 9 s on 868.95 MHz, the XIAO sends a 12-byte frame with `then_rx` 20 times and reports when its detector fires | `tx_done` end to `frame_start(preamble)` 857 to 951 µs over 17 of 20 rounds (median 880 µs), which includes the 16-bit detector at 38 400 bit/s (417 µs); so the receiver is listening within about 540 µs of the end of the frame. The other 3 rounds fell outside the V3's preamble |
+| 2026-10-24 | 868 MHz `then_rx` turnaround (the bound is 1000 µs): the V3 sends a preamble for 9 s on 868.95 MHz, the XIAO sends a 12-byte frame with `then_rx` 20 times and reports when its detector fires | `tx_done` end to `rx_start(preamble)` 857 to 951 µs over 17 of 20 rounds (median 880 µs), which includes the 16-bit detector at 38 400 bit/s (417 µs); so the receiver is listening within about 540 µs of the end of the frame. The other 3 rounds fell outside the V3's preamble |
 
-The 2.4 GHz runs depend on the distance between the boards: C15 assumes a path loss, and with the boards
+The 2.4 GHz runs depend on the distance between the boards: Q8 assumes a path loss, and with the boards
 farther apart than a few centimetres it passes only at `--path-loss-db 55`, which is the state recorded above.
-At that distance C13 lost one frame in one of four runs on the build in the table and in three of four on the
+At that distance Q7 lost one frame in one of four runs on the build in the table and in three of four on the
 build before it, a single frame each time. The independent confirmation of the preamble length with a software-defined radio has not been
 run.
 
@@ -554,7 +554,7 @@ Commands may name either radio of the dual-band device. It checks, on everything
 
 - nothing crashes, reads out of bounds or fails an `assert` of the core;
 - every message decodes with the codec, as one the co-processor may send;
-- the event counter of each link is continuous and restarts at 0 with a boot `ready`;
+- the message counter of each link is continuous and restarts at 0 with a boot `ready`;
 - once the host reads again and time has run on, every command that needs a reply got exactly one
   (`set_params`: at least one), unless the device booted or entered its bootloader after it.
 

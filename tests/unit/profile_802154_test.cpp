@@ -51,8 +51,8 @@ TEST(Profile802154, StrobeFrameAirtime) {
 }
 
 TEST(Profile802154, MaximumFrameFitsThe127ByteBound) {
-  EXPECT_EQ(MAX_PAYLOAD, 125u);
-  EXPECT_EQ(tx_airtime_us(MAX_PAYLOAD), (4 + 1 + 1 + 127) * 32u);
+  EXPECT_EQ(MAX_PAYLOAD_BYTES, 125u);
+  EXPECT_EQ(tx_airtime_us(MAX_PAYLOAD_BYTES), (4 + 1 + 1 + 127) * 32u);
 }
 
 TEST(Profile802154, DefaultSfdIsTheStandardOne) { EXPECT_EQ(DEFAULT_SFD, 0xA7); }

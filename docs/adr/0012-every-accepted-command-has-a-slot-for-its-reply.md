@@ -5,7 +5,7 @@
 ## Context
 
 The event queue holds 32 slots for everything the host is told: replies (`ack`, `tx_done`, `error`, `rssi`, `stats`,
-`ready`, `params_ack`) and events (`frame_start`, `rx`, `rx_abort`, `log`, `rx_overflow`). A reply may never be dropped:
+`ready`, `params_ack`) and events (`rx_start`, `rx_frame`, `rx_abort`, `log`, `rx_overflow`). A reply may never be dropped:
 `push_reply()` returns `false` only when the queue is full, and its callers (the dispatcher, a radio finishing a
 transmission) have nothing to do with a `false`, so a reply that finds no slot is a command whose answer never comes.
 
@@ -18,7 +18,7 @@ without a trace.
 
 ## Options considered
 
-- **Count the reserve against the events' share only when more replies wait than are reserved.** Keeps `rx_queue_depth`
+- **Count the reserve against the events' share only when more replies wait than are reserved.** Keeps `event_queue_depth`
   events whenever the host has at most five replies unread, but the reserve is then shared with the replies it is meant
   for: five unread replies and a full share of events leave nothing for what an accepted command owes.
 - **Refuse commands until the host has read the replies (a larger gate on accepting).** Does not help: the command was
@@ -32,7 +32,7 @@ without a trace.
   a slot only while the queue, replies and events together, holds fewer than `EVENT_CAPACITY` entries
   (`EventQueue::event_room_()`). The `REPLY_RESERVE` slots above that bound are therefore free of events at all times, and
   the replies of the commands accepted while they were free fit there.
-- **What `rx_queue_depth` means.** The `ready` message still reports `EVENT_CAPACITY` (27). It is the largest number
+- **What `event_queue_depth` means.** The `ready` message still reports `EVENT_CAPACITY` (27). It is the largest number
   of events the queue keeps, reached with no reply waiting; each reply waiting unread takes one of the slots from the
   events, so a host that leaves replies unread is kept fewer events than that, with the usual drop order for what does
   not fit (a `log`, then the newest frame event, counted in `rx_overflow`).
@@ -46,5 +46,5 @@ without a trace.
 - The bound is a property of the queue alone and is tested on it (`event_queue_test.cpp`): for every number of replies
   left unread, a command accepted while the reserve is free finds slots for everything it owes after any flood of
   events, and a long pseudo-random run of events, commands, owed replies and reads never refuses an owed reply.
-- `rx_queue_depth` is a ceiling, not a guarantee, while a reply waits unread. Whether the specification promises more
+- `event_queue_depth` is a ceiling, not a guarantee, while a reply waits unread. Whether the specification promises more
   is for the Bridle specification to say; the conformance runner and the simulator tests pass as they are.

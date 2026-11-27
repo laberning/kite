@@ -11,7 +11,7 @@ namespace kite::core {
 void Stats::encode(uint32_t uptime_ms, uint8_t (&out)[WIRE_BYTES]) const {
   codec::ByteWriter w(out, sizeof(out));
   w.u32(rx_ok);
-  w.u32(rx_crc_err);
+  w.u32(rx_fcs_bad);
   w.u32(rx_abort);
   w.u32(rx_overflow);
   w.u32(tx_ok);

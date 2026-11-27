@@ -91,8 +91,8 @@ TEST(SpecVectors, CoverEveryMessageType) {
                           spec::MsgType::GET_RSSI,   spec::MsgType::GET_STATS,
                           spec::MsgType::SOFT_RESET, spec::MsgType::ENTER_BOOTLOADER,
                           spec::MsgType::READY,      spec::MsgType::PARAMS_ACK,
-                          spec::MsgType::ACK,        spec::MsgType::FRAME_START,
-                          spec::MsgType::RX,         spec::MsgType::RX_ABORT,
+                          spec::MsgType::ACK,        spec::MsgType::RX_START,
+                          spec::MsgType::RX_FRAME,   spec::MsgType::RX_ABORT,
                           spec::MsgType::TX_DONE,    spec::MsgType::RSSI,
                           spec::MsgType::STATS,      spec::MsgType::ERROR,
                           spec::MsgType::LOG,        spec::MsgType::RX_OVERFLOW}) {

@@ -23,7 +23,7 @@ class RecordingEvents : public hal::CoreEvents {
     uint32_t freq_hz;            ///< Frequency.
     std::vector<uint8_t> bytes;  ///< The frame's bytes.
     int8_t rssi_dbm;             ///< Level.
-    bridle::CrcState crc;        ///< CRC state.
+    bridle::FcsState fcs;        ///< FCS state.
     uint32_t end_us;             ///< The end signal's time, when @ref has_end.
     bool has_end;                ///< The port timestamped the end.
   };
@@ -35,7 +35,7 @@ class RecordingEvents : public hal::CoreEvents {
   }
   void on_frame_end(uint8_t, const hal::RxFrame &f) override {
     ends.push_back(
-        {f.t_us, f.freq_hz, std::vector<uint8_t>(f.psdu, f.psdu + f.len), f.rssi_dbm, f.crc, f.end_us, f.has_end});
+        {f.t_sync_us, f.freq_hz, std::vector<uint8_t>(f.psdu, f.psdu + f.len), f.rssi_dbm, f.fcs, f.end_us, f.has_end});
     if (during_frame_end)
       during_frame_end();
   }

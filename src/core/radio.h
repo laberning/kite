@@ -53,9 +53,9 @@ namespace kite::core {
 ///
 /// **A command that waits** (spec §2.2): the retune behind a frame, the scan behind a frame and every command
 /// that arrives during a transmission. It is acked at once and takes effect later; command_waiting() says whether one
-/// is waiting, and the dispatcher answers `get_rssi` with `busy` meanwhile. A later `rx_on`, `rx_scan`, `idle` or `tx`
-/// replaces it, which the commands above do by overwriting the same few fields (a refused command never reaches the
-/// radio, so it leaves the waiting one alone).
+/// is waiting, and the dispatcher answers `get_rssi` with `radio_busy` meanwhile. A later `rx_on`, `rx_scan`, `idle` or
+/// `tx` replaces it, which the commands above do by overwriting the same few fields (a refused command never reaches
+/// the radio, so it leaves the waiting one alone).
 ///
 /// **Signal readings** (spec §3.1 `get_rssi`). request_rssi() hands the reading to the RadioHal, which takes it once
 /// the receiver listens and answers through on_rssi(); the reply is queued then. Until it is, reading_pending() is
@@ -70,11 +70,11 @@ namespace kite::core {
 /// the main frame; the radio is in Tx throughout and answers with one `tx_done` for the main frame.
 ///
 /// **Short frames** (spec §4 `rx_min_psdu`). The PHR length is known at the SFD. A frame below the
-/// threshold is counted in `rx_short` there and then reported nowhere: no `frame_start`, `rx`,
+/// threshold is counted in `rx_short` there and then reported nowhere: no `rx_start`, `rx_frame`,
 /// `rx_abort` (an end, an abort or a timeout of that frame is silent) and no INFO line. It is still a
 /// frame in every other respect: it holds a retune, and its end starts or restarts the scan's hold.
 ///
-/// **What the host sees.** `frame_start`, CRC-bad `rx` and `rx_abort` are queued only when enabled
+/// **What the host sees.** `rx_start`, `rx_frame` with a bad FCS and `rx_abort` are queued only when enabled
 /// in `event_mask`. The counters in Stats count regardless. An `idle` that arrives mid-frame drops
 /// that frame without an event: none of the abort reasons describes it.
 class Radio : private Scan::Listener {
@@ -126,7 +126,7 @@ class Radio : private Scan::Listener {
   void rx_on(uint32_t freq_hz, bool force);
   /// Receives while cycling through @p command's list (valid, see RadioCommands::rx_scan).
   void rx_scan(const codec::RxScan &command);
-  /// Stops receiving; a frame in progress is dropped without an event and a pending retune becomes
+  /// Stops receiving; a frame in progress is dropped without an event and a waiting retune becomes
   /// the current frequency.
   void idle();
   /// Sends @p command's frame; the radio is not transmitting and is configured. Answered by
@@ -187,10 +187,10 @@ class Radio : private Scan::Listener {
   void clear_frame_();
   /// Reports an aborted reception (if `rx_abort` is enabled) and counts it; the frame is over.
   void abort_reception_(bridle::RxAbortReason reason, uint32_t t_us);
-  /// The frame is over (ended or aborted): applies a pending retune and re-arms the receiver if
+  /// The frame is over (ended or aborted): applies a waiting retune and re-arms the receiver if
   /// that or @p restart_rx requires it.
   void finish_reception_(bool restart_rx);
-  /// Makes a pending retune the current frequency. @return true if there was one; the caller
+  /// Makes a waiting retune the current frequency. @return true if there was one; the caller
   /// re-tunes the chip if it is listening.
   bool take_pending_retune_();
   /// The RX end timer fired: a frame started but did not end in time.
@@ -225,7 +225,7 @@ class Radio : private Scan::Listener {
   Mode mode_{Mode::IDLE};  ///< Idle, listening or transmitting.
   bool receiving_{false};  ///< A frame is arriving (Rx only): a preamble or sync word was seen.
   /// The arriving frame announced fewer bytes than `rx_min_psdu`: it is followed (the retune guard, the
-  /// scan hold and the end timer treat it as any frame) but produces no `rx`, `rx_abort` or counter but
+  /// scan hold and the end timer treat it as any frame) but produces no `rx_frame`, `rx_abort` or counter but
   /// `rx_short`. Cleared with the frame.
   bool dropped_{false};
   bool awaiting_sync_{false};                ///< Receiving, and only a preamble was seen so far (gfsk_raw).

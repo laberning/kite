@@ -4,25 +4,25 @@
 # build. The simulator is a dual-band board (an 802.15.4 radio 0 and a gfsk_raw radio 1), so every
 # scenario, F1 and F2 to F10 pass, and nothing is skipped.
 C1 PASS
-C8 PASS
-C9 PASS
-C10 PASS
-C11 PASS
-C12 PASS
-C14 PASS
-C16 PASS
-C17 PASS
 C2 PASS
 C3 PASS
 C4 PASS
 C5 PASS
 C6 PASS
 C7 PASS
-C13 PASS
-C15 PASS
-C18 PASS
-C19 PASS
-C20 PASS
+C8 PASS
+C9 PASS
+Q1 PASS
+Q2 PASS
+Q3 PASS
+Q4 PASS
+Q5 PASS
+Q6 PASS
+Q7 PASS
+Q8 PASS
+C10 PASS
+Q9 PASS
+Q10 PASS
 F1 PASS
 F2 PASS
 F3 PASS
@@ -51,8 +51,8 @@ scenario gfsk_tx_long_preamble PASS
 scenario gfsk_scan_catches_long_preamble PASS
 scenario gfsk_cca_busy_and_clear PASS
 scenario single_radio_activity PASS
-scenario newer_rx_on_replaces_a_pending_retune PASS
-scenario rx_on_to_the_current_frequency_cancels_a_pending_retune PASS
+scenario newer_rx_on_replaces_a_waiting_retune PASS
+scenario rx_on_to_the_current_frequency_cancels_a_waiting_retune PASS
 scenario rx_scan_refused_keeps_receive_state PASS
 scenario commands_during_a_transmission_are_acked_at_once_and_applied_after_it PASS
 scenario rx_on_listens_within_the_start_bound PASS

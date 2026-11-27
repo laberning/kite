@@ -3,7 +3,7 @@
 # home_io_control's scripts/check-include-graph.py.
 """Kite's layering rules, checked on every #include under src/ and sim/.
 
-1. `src/core` includes only `src/core`, `src/hal`, the generated `bridle_enums.h`, and the C/C++
+1. `src/core` includes only `src/core`, `src/hal`, the generated `bridle_protocol.h`, and the C/C++
    standard library: never chip, Arduino or nrfx headers, and never `src/models` (the core reads
    chip facts only through `RadioHal`). That is what lets it build on the host.
 2. `src/hal` includes only `src/hal`, the generated headers and the standard library: the
@@ -27,7 +27,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]', re.M)
-GENERATED = {"bridle_enums.h", "bridle_vectors.h"}
+GENERATED = {"bridle_protocol.h", "bridle_vectors.h"}
 # The C and C++ standard headers core code may use (no platform headers).
 STD_HEADERS = {
     "algorithm", "array", "atomic", "cassert", "cinttypes", "climits", "cstdarg", "cstddef", "cstdint", "cstdio", "cstdlib",

@@ -4,7 +4,7 @@
 
 #include "core/host_link.h"
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/codec/messages.h"
 #include "core/critical_section.h"
 

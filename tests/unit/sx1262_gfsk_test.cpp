@@ -242,24 +242,23 @@ TEST(Sx1262Info, TheCapabilitiesAreExactlyThoseOfTheChip) {
   using namespace bridle::radio_caps;
   const uint32_t expected = RX_SCAN | CCA;
   EXPECT_EQ(radio_info().caps, expected);
-  for (uint32_t missing : {STROBE, SCHEDULED_TX})
+  for (uint32_t missing : {STROBE, AT_TIME})
     EXPECT_EQ(radio_info().caps & missing, 0U) << missing;
-  EXPECT_EQ(radio_info().caps & ~(STROBE | SCHEDULED_TX | RX_SCAN | CCA), 0U)
-      << "a retired capability bit is sent as 0";
+  EXPECT_EQ(radio_info().caps & ~(STROBE | AT_TIME | RX_SCAN | CCA), 0U) << "a retired capability bit is sent as 0";
 }
 
 TEST(Sx1262Info, TheLargestFrameFitsOneQueuedRxEvent) {
-  const std::vector<uint8_t> payload(MAX_PAYLOAD, 0xA5);
-  kite::codec::Rx rx;
+  const std::vector<uint8_t> payload(MAX_PAYLOAD_BYTES, 0xA5);
+  kite::codec::RxFrame rx;
   rx.payload = payload.data();
-  rx.payload_len = MAX_PAYLOAD;
+  rx.payload_len = MAX_PAYLOAD_BYTES;
   uint8_t body[kite::core::MAX_EVENT_BODY];
   kite::codec::ByteWriter w(body, sizeof(body));
   ASSERT_TRUE(kite::codec::encode(rx, w));
   EXPECT_EQ(w.size(), kite::core::MAX_EVENT_BODY);  // the limit is exact: one byte more would not fit
-  EXPECT_GE(MAX_PAYLOAD, 48);                       // io 868 MHz frames
-  EXPECT_LE(MAX_PAYLOAD, 186);                      // spec §4
-  const std::vector<uint8_t> one_more(MAX_PAYLOAD + 1U, 0xA5);
+  EXPECT_GE(MAX_PAYLOAD_BYTES, 48);                 // io 868 MHz frames
+  EXPECT_LE(MAX_PAYLOAD_BYTES, 186);                // spec §4
+  const std::vector<uint8_t> one_more(MAX_PAYLOAD_BYTES + 1U, 0xA5);
   rx.payload = one_more.data();
   rx.payload_len = static_cast<uint8_t>(one_more.size());
   kite::codec::ByteWriter w2(body, sizeof(body));

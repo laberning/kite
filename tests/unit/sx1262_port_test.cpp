@@ -34,7 +34,7 @@ using Kind = ScriptedSpi::Kind;
 using io868::BITRATE;
 using io868::CH2;
 using io868::CH3;
-using io868::RX_LEN;
+using io868::RX_CAPTURE_BYTES;
 
 // The opcodes of the chip's command set, as the datasheet names them.
 constexpr uint8_t SET_STANDBY = 0x80;
@@ -79,7 +79,7 @@ class PortRig {
       return false;
     radio.set_gfsk(applied);
     radio.set_tx_power(14);
-    spi.reply(GET_RX_BUFFER, {0, 0, RX_LEN, 0x80});
+    spi.reply(GET_RX_BUFFER, {0, 0, RX_CAPTURE_BYTES, 0x80});
     spi.reply(GET_PACKET_STATUS, {0, 0, 0, 144, 150});  // RssiSync raw 144: -72 dBm
     spi.reply(READ_BUFFER, payload_reply());
     return true;
@@ -87,13 +87,13 @@ class PortRig {
   /// What `ReadBuffer` clocks in: status, the nop's echo, then the frame.
   static Bytes payload_reply() {
     Bytes reply{0, 0, 0};
-    for (uint8_t i = 0; i < RX_LEN; i++)
+    for (uint8_t i = 0; i < RX_CAPTURE_BYTES; i++)
       reply.push_back(static_cast<uint8_t>(0xA0 + i));
     return reply;
   }
   static Bytes frame_bytes() {
     Bytes bytes;
-    for (uint8_t i = 0; i < RX_LEN; i++)
+    for (uint8_t i = 0; i < RX_CAPTURE_BYTES; i++)
       bytes.push_back(static_cast<uint8_t>(0xA0 + i));
     return bytes;
   }
@@ -241,7 +241,7 @@ TEST_F(Sx1262PortTest, ReceivingProgramsTheModemTheFrequencyAndTheIrqsThenSwitch
   EXPECT_EQ(opcodes, (Bytes{SET_MODULATION, WRITE_REGISTER, SET_PACKET_PARAMS, SET_RF_FREQUENCY, CLEAR_IRQ, SET_RX}));
   EXPECT_EQ(frames[0], (Bytes{SET_MODULATION, 0x00, 0x68, 0x2B, 0x0B, 0x0B, 0x00, 0x4E, 0xA5}));
   EXPECT_EQ(frames[1], (Bytes{WRITE_REGISTER, 0x06, 0xC0, 0x57, 0xFD, 0x99, 0, 0, 0, 0, 0}));
-  EXPECT_EQ(frames[2], (Bytes{SET_PACKET_PARAMS, 0x00, 0x40, 0x04, 0x18, 0x00, 0x00, RX_LEN, 0x01, 0x00}));
+  EXPECT_EQ(frames[2], (Bytes{SET_PACKET_PARAMS, 0x00, 0x40, 0x04, 0x18, 0x00, 0x00, RX_CAPTURE_BYTES, 0x01, 0x00}));
   EXPECT_EQ(frames[3], (Bytes{SET_RF_FREQUENCY, 0x36, 0x4F, 0x33, 0x33}));
   EXPECT_EQ(frames[4], (Bytes{CLEAR_IRQ, 0xFF, 0xFF}));
   EXPECT_EQ(frames[5], (Bytes{SET_RX, 0xFF, 0xFF, 0xFF}));
@@ -277,7 +277,8 @@ TEST_F(Sx1262PortTest, AfterATransmissionOnlyTheReceiversPacketParamsAreSentAgai
   EXPECT_EQ(spi.frames_with(SET_MODULATION).size(), 1U);  // once, before the transmission
   const auto packets = spi.frames_with(SET_PACKET_PARAMS);
   ASSERT_EQ(packets.size(), 3U);  // the receiver's first, the frame's, and the receiver's again
-  EXPECT_EQ(packets.back(), (Bytes{SET_PACKET_PARAMS, 0x00, 0x40, 0x04, 0x18, 0x00, 0x00, RX_LEN, 0x01, 0x00}));
+  EXPECT_EQ(packets.back(),
+            (Bytes{SET_PACKET_PARAMS, 0x00, 0x40, 0x04, 0x18, 0x00, 0x00, RX_CAPTURE_BYTES, 0x01, 0x00}));
 }
 
 TEST_F(Sx1262PortTest, AReceiveOnTheFrequencyItAlreadyHasStillStandsTheChipDownAndRearmsIt) {
@@ -327,14 +328,14 @@ TEST_F(Sx1262PortTest, APreambleEdgeBecomesOnPreambleWithTheCapturedTimeAndItsIr
   EXPECT_TRUE(events.starts.empty());
 }
 
-TEST_F(Sx1262PortTest, ASyncWordEdgeBecomesOnFrameStartWithTheRxLenDeadline) {
+TEST_F(Sx1262PortTest, ASyncWordEdgeBecomesOnFrameStartWithTheRxCaptureBytesDeadline) {
   start_rx();
   spi.irq(m::IRQ_SYNC_WORD_VALID);
   spi.edges.push_back(20000);
   radio.poll();
   ASSERT_EQ(events.starts.size(), 1U);
   EXPECT_EQ(events.starts[0].first, 20000U);
-  EXPECT_EQ(events.starts[0].second, gfsk::rx_end_deadline_us(20000, RX_LEN, BITRATE, m::RX_END_MARGIN_US));
+  EXPECT_EQ(events.starts[0].second, gfsk::rx_end_deadline_us(20000, RX_CAPTURE_BYTES, BITRATE, m::RX_END_MARGIN_US));
 }
 
 TEST_F(Sx1262PortTest, APreambleAndASyncWordThatShareAnEdgeGetTheSyncTimeFromTheSyncAirtime) {
@@ -359,14 +360,14 @@ TEST_F(Sx1262PortTest, ACompleteFrameIsReadWithItsRssiAndTheChipIsListeningAgain
   size_t log_size_in_callback = 0;
   events.during_frame_end = [&] { log_size_in_callback = spi.log.size(); };
   spi.irq(m::IRQ_RX_DONE);
-  spi.edges.push_back(3000 + gfsk::bytes_us(RX_LEN, BITRATE));
+  spi.edges.push_back(3000 + gfsk::bytes_us(RX_CAPTURE_BYTES, BITRATE));
   radio.poll();
   ASSERT_EQ(events.ends.size(), 1U);
   EXPECT_EQ(events.ends[0].t_us, 3000U);  // the sync word's time
   EXPECT_EQ(events.ends[0].freq_hz, CH2);
   EXPECT_EQ(events.ends[0].bytes, frame_bytes());
   EXPECT_EQ(events.ends[0].rssi_dbm, -72);
-  EXPECT_EQ(events.ends[0].crc, ::bridle::CrcState::NOT_CHECKED);
+  EXPECT_EQ(events.ends[0].fcs, ::bridle::FcsState::NOT_CHECKED);
   EXPECT_EQ(spi.frames_with(READ_BUFFER)[0],
             (Bytes{READ_BUFFER, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                    0,           0,    0,    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
@@ -381,9 +382,9 @@ TEST_F(Sx1262PortTest, ARxDoneThatShareditsEdgeWithTheSyncWordDerivesTheSyncTime
   spi.edges.push_back(50000);
   radio.poll();
   ASSERT_EQ(events.starts.size(), 1U);
-  EXPECT_EQ(events.starts[0].first, 50000U - gfsk::bytes_us(RX_LEN, BITRATE));
+  EXPECT_EQ(events.starts[0].first, 50000U - gfsk::bytes_us(RX_CAPTURE_BYTES, BITRATE));
   ASSERT_EQ(events.ends.size(), 1U);
-  EXPECT_EQ(events.ends[0].t_us, 50000U - gfsk::bytes_us(RX_LEN, BITRATE));
+  EXPECT_EQ(events.ends[0].t_us, 50000U - gfsk::bytes_us(RX_CAPTURE_BYTES, BITRATE));
 }
 
 TEST_F(Sx1262PortTest, TheEndEdgeIsTheFramesEndTimeOnlyWhenRxDoneRaisedIt) {
@@ -456,7 +457,7 @@ TEST_F(Sx1262PortTest, NoTransferEverRunsInsideACriticalSectionAndEveryCallbackD
 // === Signal readings (spec §3.1 get_rssi) ===
 
 /// The time a reading is trusted after `SetRx` finished: the chip's start-up and the RSSI settle.
-constexpr uint32_t RSSI_READY_US = m::RX_START_US + m::RSSI_SETTLE_US;
+constexpr uint32_t RSSI_READY_US = m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;
 
 TEST_F(Sx1262PortTest, ARssiRequestIsAnsweredOnlyOnceTheReceiverHasSettledAndWithTheChipsLevelThen) {
   platform.now_ = 1000;
@@ -719,11 +720,11 @@ TEST_F(Sx1262PortTest, TheClearChannelCheckListensForTheSettleAndThenReadsTheLev
   EXPECT_EQ(spi.opcodes().back(), SET_RX);
   EXPECT_TRUE(spi.frames_with(SET_TX).empty());
   spi.clear_log();
-  platform.now_ = 1000 + m::RX_START_US + m::RSSI_SETTLE_US - 1;
+  platform.now_ = 1000 + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US - 1;
   radio.poll();
   EXPECT_TRUE(spi.log.empty());           // not due yet
   spi.reply(GET_RSSI_INST, {0, 0, 200});  // -100 dBm: clear
-  platform.now_ = 1000 + m::RX_START_US + m::RSSI_SETTLE_US;
+  platform.now_ = 1000 + m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;
   radio.poll();
   EXPECT_EQ(spi.frames_with(GET_RSSI_INST).size(), 1U);
   EXPECT_EQ(spi.frames_with(SET_TX).size(), 1U);  // clear: on to the transmission
@@ -735,7 +736,7 @@ TEST_F(Sx1262PortTest, ABusyChannelIsReportedAndTheChipStandsDownWithoutThenRx) 
   radio.poll();
   spi.clear_log();
   spi.reply(GET_RSSI_INST, {0, 0, 120});  // -60 dBm, above the -90 dBm threshold
-  platform.now_ += m::RX_START_US + m::RSSI_SETTLE_US;
+  platform.now_ += m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;
   radio.poll();
   EXPECT_EQ(events.busy, (std::vector<int8_t>{-60}));
   EXPECT_TRUE(spi.frames_with(SET_TX).empty());
@@ -747,7 +748,7 @@ TEST_F(Sx1262PortTest, ABusyChannelWithThenRxLeavesTheChipReceivingOnTheFrequenc
   radio.poll();
   spi.clear_log();
   spi.reply(GET_RSSI_INST, {0, 0, 120});
-  platform.now_ += m::RX_START_US + m::RSSI_SETTLE_US;
+  platform.now_ += m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;
   radio.poll();
   EXPECT_EQ(events.busy, (std::vector<int8_t>{-60}));
   EXPECT_TRUE(spi.frames_with(SET_STANDBY).empty());  // it keeps listening where it was
@@ -760,7 +761,7 @@ TEST_F(Sx1262PortTest, TheLevelAtTheThresholdIsBusy) {
   radio.transmit(tx_request(8, false, true));
   radio.poll();
   spi.reply(GET_RSSI_INST, {0, 0, 180});  // exactly -90 dBm
-  platform.now_ += m::RX_START_US + m::RSSI_SETTLE_US;
+  platform.now_ += m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US;
   radio.poll();
   EXPECT_EQ(events.busy, (std::vector<int8_t>{-90}));
 }

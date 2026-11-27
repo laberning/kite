@@ -13,14 +13,14 @@
 
 namespace kite::test::io868 {
 
-static constexpr uint32_t CH1 = 868250000U;  ///< Channel 1 centre, in Hz.
-static constexpr uint32_t CH2 = 868950000U;  ///< Channel 2 centre (the command channel), in Hz.
-static constexpr uint32_t CH3 = 869850000U;  ///< Channel 3 centre, in Hz.
-static constexpr uint32_t BITRATE = 38400;   ///< Line rate, in bit/s.
-static constexpr uint32_t FDEV = 19200;      ///< Frequency deviation, in Hz.
-static constexpr uint32_t RX_BW = 117300;    ///< Receiver bandwidth the vector asks for, in Hz.
-static constexpr uint8_t RX_LEN = 48;        ///< Bytes captured after the sync word.
-static constexpr uint8_t SYNC_LEN = 3;       ///< Bytes of the sync word.
+static constexpr uint32_t CH1 = 868250000U;      ///< Channel 1 centre, in Hz.
+static constexpr uint32_t CH2 = 868950000U;      ///< Channel 2 centre (the command channel), in Hz.
+static constexpr uint32_t CH3 = 869850000U;      ///< Channel 3 centre, in Hz.
+static constexpr uint32_t BITRATE = 38400;       ///< Line rate, in bit/s.
+static constexpr uint32_t FDEV = 19200;          ///< Frequency deviation, in Hz.
+static constexpr uint32_t RX_BW = 117300;        ///< Receiver bandwidth the vector asks for, in Hz.
+static constexpr uint8_t RX_CAPTURE_BYTES = 48;  ///< Bytes captured after the sync word.
+static constexpr uint8_t SYNC_LEN = 3;           ///< Bytes of the sync word.
 
 /// The sync word, first byte first.
 inline const std::vector<uint8_t> &sync_word() {
@@ -38,7 +38,7 @@ inline hal::GfskConfig modem() {
   for (size_t i = 0; i < sync_word().size(); i++)
     config.sync_word[i] = sync_word()[i];
   config.sync_len = SYNC_LEN;
-  config.rx_len = RX_LEN;
+  config.rx_capture_bytes = RX_CAPTURE_BYTES;
   return config;
 }
 

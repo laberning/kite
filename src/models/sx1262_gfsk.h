@@ -14,7 +14,7 @@
 /// hardware (the figures are given with it) or a datasheet-level value that has not been.
 /// @ingroup kite_models
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/event_queue.h"
 #include "hal/radio_hal.h"
 
@@ -40,17 +40,18 @@ static constexpr int8_t TX_POWER_MIN_DBM = -9;
 /// The highest TX power the chip sets, in dBm.
 static constexpr int8_t TX_POWER_MAX_DBM = 22;
 
-/// The longest frame the radio hands over: what one event-queue entry holds of an `rx` (its fixed
-/// body, `bridle::RX_BODY_FIXED_BYTES`, and the payload). Smaller than the spec's 186, which a radio
+/// The longest frame the radio hands over: what one event-queue entry holds of an `rx_frame` (its fixed
+/// body, `bridle::RX_FRAME_BODY_FIXED_BYTES`, and the payload). Smaller than the spec's 186, which a radio
 /// with a bigger queue could offer (io needs 48).
-static constexpr uint8_t MAX_PAYLOAD = static_cast<uint8_t>(core::MAX_EVENT_BODY - bridle::RX_BODY_FIXED_BYTES);
+static constexpr uint8_t MAX_PAYLOAD_BYTES =
+    static_cast<uint8_t>(core::MAX_EVENT_BODY - bridle::RX_FRAME_BODY_FIXED_BYTES);
 
 /// The longest preamble the chip sends, in bytes: `SetPacketParams` counts it in bits in 16 bits
 /// (spec §5).
 static constexpr uint16_t MAX_PREAMBLE_BYTES = 0xFFFF / 8;
 
 /// The radio's descriptor: one `gfsk_raw` radio, 863–870 MHz, TX power -9..+22 dBm, preambles up to
-/// 8191 bytes. Capabilities: `rx_scan` and `cca`; no `strobe` or `scheduled_tx` (the chip has no timed
+/// 8191 bytes. Capabilities: `rx_scan` and `cca`; no `strobe` or `at_time` (the chip has no timed
 /// transmission). Everything else a `gfsk_raw` radio does is the profile's (spec §4).
 hal::RadioInfo radio_info();
 
@@ -84,7 +85,7 @@ struct BandwidthStep {
 
 /// The step of the receiver bandwidth grid that is the nearest not below @p requested_hz
 /// (spec §4 `rx_bw_hz`). @return false when @p requested_hz is above the widest step, which the
-/// radio refuses with `param_range`.
+/// radio refuses with `out_of_range`.
 bool rx_bandwidth_step(uint32_t requested_hz, BandwidthStep &out);
 
 /// The `BitRate` register value for @p bitrate_bps: `32 · XTAL_HZ / bitrate_bps`, rounded to the
@@ -108,7 +109,7 @@ bool modulation_params(const hal::GfskConfig &config, uint8_t (&out)[MODULATION_
 /// Checks @p wanted against what the chip can do and fills @p applied with it, the receiver bandwidth
 /// rounded to the grid (spec §4). A value that is 0 is not set yet and passes unchanged, except a
 /// bandwidth of 0, which becomes DEFAULT_RX_BW_HZ's step. Once the bit rate, deviation, sync word and
-/// `rx_len` are all set it also checks that the registers modulation_params() and packet_params() build
+/// `rx_capture_bytes` are all set it also checks that the registers modulation_params() and packet_params() build
 /// exist, so nothing accepted here can fail when the port programs the chip. This is what
 /// RadioHal::check_gfsk() does in the port and the simulator.
 /// @return false when a set value is outside the chip's range.
@@ -196,10 +197,10 @@ static constexpr uint16_t RAMP_UP_US = 646;
 
 /// How long after `SetRx` the receiver listens: the chip's start-up from standby with the crystal
 /// running, in µs, before a preamble can be detected. A datasheet-level value, not measured on hardware.
-static constexpr uint32_t RX_START_US = 100;
+static constexpr uint32_t RX_ON_LATENCY_US = 100;
 
 /// How long the RSSI needs to settle after `SetRx` for a clear-channel reading, in µs.
-/// Measured two ways, the reading taken `RX_START_US` plus this after `SetRx`: against a carrier of -47 dBm
+/// Measured two ways, the reading taken `RX_ON_LATENCY_US` plus this after `SetRx`: against a carrier of -47 dBm
 /// (50 checks per value) it is within 3 dB of the 100 ms reading in 50 of 50 checks from 50 µs up; on the
 /// noise floor with no carrier (100 checks per value, threshold below the floor so each check reports its
 /// level) 37 to 48 of 100 readings were below the floor's range at 0 and 25 µs, 1 of 100 at 50 µs and none
@@ -223,7 +224,7 @@ static constexpr uint32_t TX_GUARD_US = 5000;
 
 /// How long past its nominal end a received frame may stay open before the core aborts it, in µs
 /// (spec §3.2 `rx_abort` reason `no_end_after_sync`). With a fixed capture length the chip raises
-/// RxDone after `rx_len` bytes whatever is on air, so this only guards against a stuck chip; what it
+/// RxDone after `rx_capture_bytes` bytes whatever is on air, so this only guards against a stuck chip; what it
 /// must absorb is the end edge's spread around its nominal time (9.73 to 10.32 ms after the sync edge
 /// for a nominal 10.00 ms, measured on 216 frames) and how late the port's main loop services it
 /// (361 to 415 µs until the core is told, same frames; the development build's `rx end` log line).
@@ -232,11 +233,12 @@ static constexpr uint32_t TX_GUARD_US = 5000;
 static constexpr uint32_t RX_END_MARGIN_US = 3000;
 
 // The model keeps the bounds the spec states for a `gfsk_raw` radio (spec §4 profile table).
-static_assert(POST_TX_SETTLE_US + RX_START_US <= bridle::profile_gfsk_raw::TURNAROUND_US,
+static_assert(POST_TX_SETTLE_US + RX_ON_LATENCY_US <= bridle::profile_gfsk_raw::THEN_RX_TURNAROUND_US,
               "a then_rx turnaround exceeds the profile's bound");
-static_assert(RX_START_US <= bridle::profile_gfsk_raw::RX_START_US, "rx_on listens later than the profile's bound");
-static_assert(RAMP_UP_US <= bridle::profile_gfsk_raw::TX_START_US, "tx starts later than the profile's bound");
-static_assert(RX_START_US + RSSI_SETTLE_US + RAMP_UP_US <= bridle::profile_gfsk_raw::TX_START_CCA_US,
+static_assert(RX_ON_LATENCY_US <= bridle::profile_gfsk_raw::RX_ON_LATENCY_US,
+              "rx_on listens later than the profile's bound");
+static_assert(RAMP_UP_US <= bridle::profile_gfsk_raw::TX_LATENCY_US, "tx starts later than the profile's bound");
+static_assert(RX_ON_LATENCY_US + RSSI_SETTLE_US + RAMP_UP_US <= bridle::profile_gfsk_raw::TX_CCA_LATENCY_US,
               "tx with cca starts later than the profile's bound");
 
 /// Microseconds in a second, for turning a bit rate into time.

@@ -600,14 +600,14 @@ void Radio802154::on_receive_end_() {
     return;
   }
   hal::RxFrame frame;
-  frame.t_us = stamp_us_;
+  frame.t_sync_us = stamp_us_;
   frame.freq_hz = freq_hz_;
   frame.psdu = &frame_bytes[1];
   frame.len = phr;
   frame.rssi_dbm = rssi_dbm;
-  frame.crc = fcs_ok ? bridle::CrcState::OK : bridle::CrcState::BAD;
+  frame.fcs = fcs_ok ? bridle::FcsState::OK : bridle::FcsState::BAD;
   // The radio stores the payload and then a link-quality byte, not the FCS (see "Received frames in
-  // RAM" in the model); the FCS goes back in its place so `rx` carries the PSDU as the spec says.
+  // RAM" in the model); the FCS goes back in its place so `rx_frame` carries the PSDU as the spec says.
   const size_t payload_len = phr - ieee::FCS_LEN;
   frame.lqi = model::lqi_from_register(frame_bytes[1 + payload_len], phr);  // diagnostic only (spec §3.2)
   const uint16_t fcs = model::reconstruct_fcs(&frame_bytes[1], payload_len, fcs_ok);

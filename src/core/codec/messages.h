@@ -7,11 +7,11 @@
 /// The codec checks layout only: field sizes, lengths and that a body is consumed exactly. Ranges
 /// and meaning (a valid radio index, a strobe count of 1..1024) are the dispatcher's. Codes are
 /// kept as raw integers, so a value this build does not name still round-trips; compare them with
-/// the enums of the generated `bridle_enums.h`. Variable parts (payloads, templates, TLV lists,
+/// the enums of the generated `bridle_protocol.h`. Variable parts (payloads, templates, TLV lists,
 /// frequency lists, counters, text) are views into the decoded body, which must outlive the struct.
 /// @ingroup kite_codec
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/codec/byte_io.h"
 
 #include <cstddef>
@@ -55,13 +55,13 @@ void put_tlv(ByteWriter &w, uint8_t id, const uint8_t *value, uint8_t len);
 /// radio, and the host sizes every later command against it.
 struct RadioDescriptor {
   uint8_t radio{0};                ///< The index every command for this radio names.
-  uint16_t chip{0};                ///< `msg::ChipId` of the radio's own chip.
+  uint16_t chip{0};                ///< `msg::Chip` of the radio's own chip.
   uint16_t profiles{0};            ///< Bit n set = profile value n (`msg::phy_profiles`).
   uint32_t band_min_hz{0};         ///< Lowest frequency `rx_on` / `tx` accept.
   uint32_t band_max_hz{0};         ///< Highest frequency `rx_on` / `tx` accept.
   int8_t tx_power_min_dbm{0};      ///< `tx_power_dbm` is clamped to this range.
   int8_t tx_power_max_dbm{0};      ///< `tx_power_dbm` is clamped to this range.
-  uint8_t max_payload{0};          ///< Longest `tx` payload, at most 186 (spec §4).
+  uint8_t max_payload_bytes{0};    ///< Longest `tx` payload, at most 186 (spec §4).
   uint16_t max_preamble_bytes{0};  ///< Longest `tx.preamble_bytes` on a per-packet-preamble profile; 0 without.
   uint16_t strobe_jitter_us{0};    ///< Worst-case strobe slot error; 0 without radio cap `strobe`.
   uint32_t caps{0};                ///< `msg::radio_caps` bits.
@@ -84,7 +84,7 @@ struct RadioOnly {
 /// @brief `set_params`: settings for one radio, or for the whole device (spec §4). Answered by
 /// `params_ack` with the values as applied.
 struct SetParams {
-  uint8_t radio{0};  ///< A radio index, or 0xFF for device-wide params.
+  uint8_t radio{0};  ///< A radio index, or 0xFF for device-scope params.
   TlvList params;    ///< Ids from `msg::ParamId`.
 };
 
@@ -128,17 +128,17 @@ struct Tx {
   /// Main-frame preamble length; 0 = the profile's standard preamble (`msg::profile_*::STANDARD_PREAMBLE_BYTES`).
   /// 868 MHz io wakes a sleeping receiver with 1024 B.
   uint16_t preamble_bytes{0};
-  uint32_t t_main_us{0};            ///< Present with `tx_flags::AT_TIME`: main-frame start on the `t_us` clock.
+  uint32_t t_main_start_us{0};      ///< Present with `tx_flags::AT_TIME`: main-frame start on the `t_us` clock.
   int8_t cca_threshold_dbm{0};      ///< Present with `tx_flags::CCA`: at or above this level, send nothing.
   Strobe strobe;                    ///< Present with `tx_flags::HAS_STROBE`.
   const uint8_t *payload{nullptr};  ///< The main frame's payload (per profile, spec §4).
-  uint8_t payload_len{0};           ///< At most the descriptor's `max_payload`.
+  uint8_t payload_len{0};           ///< At most the descriptor's `max_payload_bytes`.
 
   /// Return to RX on `freq_hz` after the main frame, without waiting for the host.
   [[nodiscard]] bool then_rx() const { return (flags & msg::tx_flags::THEN_RX) != 0; }
   /// A strobe precedes the main frame; @ref strobe is valid.
   [[nodiscard]] bool has_strobe() const { return (flags & msg::tx_flags::HAS_STROBE) != 0; }
-  /// The main frame starts at @ref t_main_us rather than as soon as possible.
+  /// The main frame starts at @ref t_main_start_us rather than as soon as possible.
   [[nodiscard]] bool at_time() const { return (flags & msg::tx_flags::AT_TIME) != 0; }
   /// Measure the channel right before the first frame; @ref cca_threshold_dbm is valid.
   [[nodiscard]] bool cca() const { return (flags & msg::tx_flags::CCA) != 0; }
@@ -157,7 +157,7 @@ struct RxScan {
   [[nodiscard]] uint32_t freq(uint8_t i) const;
 };
 
-/// @brief `get_stats`: read the device-wide counters, answered by `stats`.
+/// @brief `get_stats`: read the device-scope counters, answered by `stats`.
 struct GetStats {
   uint8_t flags{0};  ///< `msg::get_stats` bits.
   /// Zero the counters after reading them, so the next read covers a fresh interval.
@@ -184,7 +184,7 @@ struct Ready {
   uint8_t cmd_seq{0};      ///< The command answered, 0 when unsolicited.
   uint8_t proto_major{0};  ///< Bridle version the firmware speaks.
   uint8_t proto_minor{0};  ///< Bridle version the firmware speaks.
-  uint16_t chip_id{0};     ///< `msg::ChipId` of the MCU that runs the firmware.
+  uint16_t mcu{0};         ///< `msg::Chip` of the MCU that runs the firmware.
   uint32_t caps{0};        ///< `msg::device_caps` bits.
   TlvList info;            ///< Ids from `msg::InfoId`; `RADIO` values decode as RadioDescriptor.
 };
@@ -193,27 +193,27 @@ struct Ready {
 /// rounded RX bandwidth.
 struct ParamsAck {
   uint8_t cmd_seq{0};  ///< The `set_params` answered.
-  uint8_t radio{0};    ///< As in the command, 0xFF for device-wide params.
+  uint8_t radio{0};    ///< As in the command, 0xFF for device-scope params.
   TlvList applied;     ///< Ids from `msg::ParamId`, with the applied values.
 };
 
-/// @brief `frame_start` and `rx_abort` share a layout; `code` is the stage or the abort reason.
+/// @brief `rx_start` and `rx_abort` share a layout; `code` is the stage or the abort reason.
 struct FrameEvent {
   uint8_t radio{0};     ///< The radio it happened on.
   uint32_t t_us{0};     ///< Co-processor time (free-running 1 MHz, wraps after ~71.6 min).
   uint32_t freq_hz{0};  ///< The frequency it happened on, so a host that hops can attribute it.
-  uint8_t code{0};      ///< `msg::FrameStage` for frame_start, `msg::RxAbortReason` for rx_abort.
+  uint8_t code{0};      ///< `msg::RxStage` for rx_start, `msg::RxAbortReason` for rx_abort.
 };
 
-/// @brief `rx`: one received frame.
-struct Rx {
-  uint8_t radio{0};                 ///< The radio that received it.
-  uint32_t t_us{0};                 ///< Co-processor time (free-running 1 MHz, wraps after ~71.6 min).
-  uint32_t freq_hz{0};              ///< The frequency it arrived on.
-  int8_t rssi_dbm{0};               ///< Received signal strength.
-  uint8_t lqi{0};                   ///< Link quality indicator, as the radio reports it.
-  uint8_t crc{0};                   ///< `msg::CrcState`: `ok`/`bad` on 802.15.4, `not_checked` on gfsk_raw.
-  const uint8_t *payload{nullptr};  ///< Per profile (spec §4): the PSDU with its FCS, or `rx_len` raw bytes.
+/// @brief `rx_frame`: one received frame.
+struct RxFrame {
+  uint8_t radio{0};       ///< The radio that received it.
+  uint32_t t_sync_us{0};  ///< End of the frame's sync word or SFD, co-processor time (1 MHz, wraps ~71.6 min).
+  uint32_t freq_hz{0};    ///< The frequency it arrived on.
+  int8_t rssi_dbm{0};     ///< Received signal strength.
+  uint8_t lqi{0};         ///< Link quality indicator, as the radio reports it.
+  uint8_t fcs{0};         ///< `msg::FcsState`: `ok`/`bad` on 802.15.4, `not_checked` on gfsk_raw.
+  const uint8_t *payload{nullptr};  ///< Per profile (spec §4): the PSDU with its FCS, or `rx_capture_bytes` raw bytes.
   uint8_t payload_len{0};           ///< Bytes at @ref payload.
 };
 
@@ -259,14 +259,14 @@ struct Log {
   uint8_t text_len{0};           ///< Bytes at @ref text.
 };
 
-/// @brief `rx_overflow`: received frames dropped because the host did not drain the event queue.
+/// @brief `rx_overflow`: reception events dropped because the host did not drain the event queue.
 struct RxOverflow {
-  uint16_t dropped{0};  ///< Received frames dropped.
+  uint16_t dropped{0};  ///< Reception events (`rx_start`, `rx_frame`, `rx_abort`) dropped, not reported before.
 };
 
 // === Decode and encode, one pair per body type ===
 // decode() fills @p out from a body and returns false unless the body matches the layout exactly
-// (no byte short, none left), so trailing garbage is `bad_length`, not silently ignored (spec §2.2,
+// (no byte short, none left), so trailing garbage is `malformed`, not silently ignored (spec §2.2,
 // 0.y). Views in @p out point into @p body.
 // encode() appends the body to @p w and returns false if it does not fit.
 
@@ -294,8 +294,8 @@ bool decode(const uint8_t *body, size_t len, ParamsAck &out);
 bool encode(const ParamsAck &in, ByteWriter &w);
 bool decode(const uint8_t *body, size_t len, FrameEvent &out);
 bool encode(const FrameEvent &in, ByteWriter &w);
-bool decode(const uint8_t *body, size_t len, Rx &out);
-bool encode(const Rx &in, ByteWriter &w);
+bool decode(const uint8_t *body, size_t len, RxFrame &out);
+bool encode(const RxFrame &in, ByteWriter &w);
 bool decode(const uint8_t *body, size_t len, TxDone &out);
 bool encode(const TxDone &in, ByteWriter &w);
 bool decode(const uint8_t *body, size_t len, Rssi &out);
@@ -344,11 +344,11 @@ template<class F> bool visit_body(uint8_t msg_type, const uint8_t *body, size_t 
       return with(ParamsAck{});
     case msg::MsgType::ACK:
       return with(Ack{});
-    case msg::MsgType::FRAME_START:
+    case msg::MsgType::RX_START:
     case msg::MsgType::RX_ABORT:
       return with(FrameEvent{});
-    case msg::MsgType::RX:
-      return with(Rx{});
+    case msg::MsgType::RX_FRAME:
+      return with(RxFrame{});
     case msg::MsgType::TX_DONE:
       return with(TxDone{});
     case msg::MsgType::RSSI:

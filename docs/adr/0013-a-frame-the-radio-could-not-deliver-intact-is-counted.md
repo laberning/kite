@@ -13,7 +13,7 @@ part of the next frame.
 The port used to take FRAMESTART before END and to ignore a FRAMESTART while a frame was open. With the handler held
 off past the next frame's PHR, frame N was delivered and the next frame's END later reached the core with no frame
 open and was dropped there, counted nowhere, not even in `rx_ok`. On hardware, a co-processor receiving a train of
-511 frames 1 ms apart reported 507 to 510 of them as `rx` events, with `rx_ok` equal to the events delivered, no
+511 frames 1 ms apart reported 507 to 510 of them as `rx_frame` events, with `rx_ok` equal to the events delivered, no
 `rx_overflow` and no `rx_abort`: whole frames missing without a count. A simulator does not show it, because it does
 not model interrupt latency.
 

@@ -3,7 +3,7 @@
 /// the spec prints (a split 145-byte message included).
 /// @ingroup kite_tests
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "bridle_vectors.h"
 #include "core/codec/crc16.h"
 #include "sim/trace.h"

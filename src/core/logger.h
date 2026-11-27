@@ -5,7 +5,7 @@
 /// gated by `event_mask` bit 3, and the first thing the event queue drops.
 /// @ingroup kite_core
 
-#include "bridle_enums.h"
+#include "bridle_protocol.h"
 #include "core/event_queue.h"
 
 #include <cstdint>

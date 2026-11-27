@@ -5,15 +5,15 @@ frame or the strobe, and keep the conversation as a trace (spec §12.1) that `br
     scripts/bench.py listen --port /dev/ttyACM0 [--freq HZ | --scan [--dwell-us US] [--hold-us US]] [--sfd 0x56]
                             [--seconds N] [--log] [--trace FILE]
         Boot Kite, set its 802.15.4 radio up as Home IO Control does (spec vector `set_params_io2g4`),
-        with `frame_start` and bad-FCS frames reported, and print every event until Ctrl-C or N seconds.
+        with `rx_start` and bad-FCS frames reported, and print every event until Ctrl-C or N seconds.
         Use it to see which frames a VELUX remote (SFD 0x56) or other 2.4 GHz traffic produces. With
-        `--scan` the radio runs the idle scan of vector `rx_scan_io_idle` over channels 15, 20 and 25 (the
+        `--scan` the radio runs the idle scan of vector `rx_scan_io2g4_idle` over channels 15, 20 and 25 (the
         vector's dwell and hold, or the ones given) and every event says which channel it came from: that
         shows which channel a remote's EXECUTE uses.
     scripts/bench.py send --port /dev/ttyACM0 (--payload HEX | --strobe) [--freq HZ] [--sfd 0x56]
                            [--cca-threshold DBM] [--repeat N [--pause-ms MS]] [--log] [--trace FILE]
         Boot and set up Kite, then transmit: the payload as one frame, or the wake strobe of vector
-        `tx_io_wake_strobe`. Print its `tx_done`. Compare what Kite says with what a second receiver heard:
+        `tx_io2g4_wake_strobe`. Print its `tx_done`. Compare what Kite says with what a second receiver heard:
         the SFD, the FCS, the payload, the counters and the timing. With `--cca-threshold` the
         transmission goes behind the clear-channel check at that level (dBm): a busy channel prints
         the `channel_busy` error with the measured level and no `tx_done`. `--repeat N` sends N times
@@ -85,7 +85,7 @@ def set_up(peer: conformance.Peer, radio: dict, sfd: int, freq_hz: int, listen: 
     frames (and `log` events with `log`) and, when listening, receive."""
     try:
         benchkit.set_up(peer, radio, sfd, freq_hz, listen=listen,
-                        event_mask={"frame_start": True, "crc_error_rx": True, "log": log})
+                        event_mask={"rx_start": True, "rx_fcs_bad": True, "log": log})
     except benchkit.BenchError as failure:
         _exit_on(failure)
 
@@ -116,9 +116,9 @@ def print_events(peer: conformance.Peer, seconds: float) -> None:
 
 
 def start_scan(peer: conformance.Peer, radio: dict, dwell_us: int | None, hold_us: int | None) -> dict:
-    """Start the idle scan of vector `rx_scan_io_idle` on `radio`, with the dwell and hold given instead of the
+    """Start the idle scan of vector `rx_scan_io2g4_idle` on `radio`, with the dwell and hold given instead of the
     vector's; exit with the reason if the co-processor refuses. Returns the `rx_scan` fields sent."""
-    fields = {**conformance._vector("rx_scan_io_idle"), "radio": radio["radio"]}
+    fields = {**conformance._vector("rx_scan_io2g4_idle"), "radio": radio["radio"]}
     fields.update({key: value for key, value in (("dwell_us", dwell_us), ("hold_us", hold_us)) if value is not None})
     seq = peer.send("rx_scan", fields)
     # Only a refusal answers `rx_scan`, and frames may arrive at once: they are shown, not swallowed as `request()` would.
@@ -132,7 +132,7 @@ def start_scan(peer: conformance.Peer, radio: dict, dwell_us: int | None, hold_u
 
 def listen(peer: conformance.Peer, radio: dict, args: argparse.Namespace) -> None:
     if args.scan:
-        freqs = conformance._vector("rx_scan_io_idle")["freqs_hz"]
+        freqs = conformance._vector("rx_scan_io2g4_idle")["freqs_hz"]
         set_up(peer, radio, args.sfd, freqs[0], listen=False, log=args.log)
         scan = start_scan(peer, radio, args.dwell_us, args.hold_us)
         print(f"scanning {', '.join(str(f) for f in scan['freqs_hz'])} Hz with SFD {args.sfd:#04x}, dwell "
@@ -149,7 +149,7 @@ def send(peer: conformance.Peer, radio: dict, args: argparse.Namespace) -> None:
     if args.cca_threshold is not None:
         fields["cca_threshold_dbm"] = args.cca_threshold
     if args.strobe:
-        strobe = conformance._vector("tx_io_wake_strobe")
+        strobe = conformance._vector("tx_io2g4_wake_strobe")
         fields.update({"strobe": strobe["strobe"], "payload": strobe["payload"]})
     sent = busy = 0
     for attempt in range(args.repeat):

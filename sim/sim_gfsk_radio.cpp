@@ -16,8 +16,8 @@ namespace m = models::sx1262;
 
 SimGfskRadio::SimGfskRadio(SimClock &clock, SimAir &air, int air_id)
     : SimRadioBase(clock, air, air_id, m::radio_info(),
-                   {m::RX_START_US, m::POST_TX_SETTLE_US, m::RX_START_US + m::RSSI_SETTLE_US, 0, m::RAMP_UP_US,
-                    m::RSSI_SETTLE_US}) {}
+                   {m::RX_ON_LATENCY_US, m::POST_TX_SETTLE_US, m::RX_ON_LATENCY_US + m::RSSI_SETTLE_US, 0,
+                    m::RAMP_UP_US, m::RSSI_SETTLE_US}) {}
 
 void SimGfskRadio::set_profile(bridle::PhyProfile /*profile*/) {
   idle();  // the core stops the radio before a change of profile too
@@ -79,12 +79,12 @@ void SimGfskRadio::on_air_sync(const SimAir::Frame &frame) {
     return;
   locked_id_ = frame.id;
   const auto sync_us = static_cast<uint32_t>(frame.sync_us);
-  events_->on_frame_start(
-      index_, sync_us,
-      core::gfsk::rx_end_deadline_us(sync_us, config_.rx_len, config_.bitrate_bps, models::sx1262::RX_END_MARGIN_US),
-      0);  // no length field
-  // The chip raises RxDone when `rx_len` bytes have arrived after the sync word, whatever the frame holds.
-  const uint64_t done = frame.sync_us + core::gfsk::bytes_us(config_.rx_len, config_.bitrate_bps);
+  events_->on_frame_start(index_, sync_us,
+                          core::gfsk::rx_end_deadline_us(sync_us, config_.rx_capture_bytes, config_.bitrate_bps,
+                                                         models::sx1262::RX_END_MARGIN_US),
+                          0);  // no length field
+  // The chip raises RxDone when `rx_capture_bytes` bytes have arrived after the sync word, whatever the frame holds.
+  const uint64_t done = frame.sync_us + core::gfsk::bytes_us(config_.rx_capture_bytes, config_.bitrate_bps);
   capture_event_ = clock_.at(done, [this, frame] {
     capture_event_ = 0;
     on_captured_(frame);
@@ -94,18 +94,18 @@ void SimGfskRadio::on_air_sync(const SimAir::Frame &frame) {
 void SimGfskRadio::on_captured_(const SimAir::Frame &frame) {
   locked_id_ = 0;
   detected_id_ = 0;
-  std::vector<uint8_t> bytes(config_.rx_len);
+  std::vector<uint8_t> bytes(config_.rx_capture_bytes);
   for (size_t i = 0; i < bytes.size(); i++)
     bytes[i] = frame.byte_after_sync(i);
   if (air_.collided(frame, clock_.now_us()))
     bytes[0] = static_cast<uint8_t>(bytes[0] ^ 0xFFU);  // garbled: another frame was on the frequency
   hal::RxFrame rx;
-  rx.t_us = static_cast<uint32_t>(frame.sync_us);
+  rx.t_sync_us = static_cast<uint32_t>(frame.sync_us);
   rx.freq_hz = frame.freq_hz;
   rx.psdu = bytes.data();
-  rx.len = config_.rx_len;
+  rx.len = config_.rx_capture_bytes;
   rx.rssi_dbm = frame.level_dbm;
-  rx.crc = bridle::CrcState::NOT_CHECKED;
+  rx.fcs = bridle::FcsState::NOT_CHECKED;
   events_->on_frame_end(index_, rx);
 }
 

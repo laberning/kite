@@ -12,7 +12,7 @@ namespace kite::hal {
 /// @brief A reliable, in-order byte stream to the host (spec §2.1).
 ///
 /// Both calls return at once. The core never waits on a link, because the checks that stop the
-/// host from reading (spec §11 C10, C16) must not stall the firmware.
+/// host from reading (spec §11 C4, C8) must not stall the firmware.
 class LinkHal {
  public:
   virtual ~LinkHal() = default;

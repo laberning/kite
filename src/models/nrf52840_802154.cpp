@@ -35,10 +35,10 @@ hal::RadioInfo radio_info() {
   info.band_max_hz = core::ieee802154::channel_centre_hz(core::ieee802154::CHANNEL_MAX);
   info.tx_power_min_dbm = TX_POWER_STEPS[(sizeof(TX_POWER_STEPS) / sizeof(TX_POWER_STEPS[0])) - 1].dbm;
   info.tx_power_max_dbm = TX_POWER_STEPS[0].dbm;
-  info.max_payload = static_cast<uint8_t>(core::ieee802154::MAX_PAYLOAD);
-  info.chip = CHIP_ID;
-  info.caps = bridle::radio_caps::STROBE | bridle::radio_caps::SCHEDULED_TX | bridle::radio_caps::RX_SCAN |
-              bridle::radio_caps::CCA;
+  info.max_payload_bytes = static_cast<uint8_t>(core::ieee802154::MAX_PAYLOAD_BYTES);
+  info.chip = CHIP;
+  info.caps =
+      bridle::radio_caps::STROBE | bridle::radio_caps::AT_TIME | bridle::radio_caps::RX_SCAN | bridle::radio_caps::CCA;
   info.ramp_up_us = RAMP_UP_US;
   info.rssi_ready_us = RSSI_READING_MAX_US;
   info.strobe_jitter_us = STROBE_JITTER_US;
