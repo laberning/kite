@@ -215,9 +215,7 @@ release's Python wheel in `scripts/requirements-dev.txt`; commit the result on i
 - `scripts/bridle-update.sh --verify bridle-v0.10.0` downloads a release and compares it with what is pinned.
 - `make tools` installs the pinned wheel into `build/tools/venv/`: the conformance runner, the session tools and the
   bench scripts import it. `BRIDLE_WHEEL=<wheel>` installs a local build or a download of the same file instead (the hash must match); without it, a sibling `../bridle/dist/` wheel with the pinned hash is used.
-  While the Bridle repository is private the pinned URL needs credentials: download the wheel with
-  `gh release download <tag> --repo laberning/bridle` and pass it as `BRIDLE_WHEEL`; CI does the same with the
-  secret `BRIDLE_READ_TOKEN`, and `scripts/bridle-update.sh` uses `gh` when it is logged in.
+  `scripts/bridle-update.sh` uses `gh` when it is logged in and `curl` otherwise.
 - A nightly job warns when Bridle has published a newer protocol version than `BRIDLE_VERSION` names; a newer patch
   release of the same protocol is a notice only.
 

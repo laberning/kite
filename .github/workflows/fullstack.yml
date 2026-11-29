@@ -1,10 +1,8 @@
 name: Full stack
 
 # Runs Home IO Control's full-stack suite (its hub over this repository's simulator, which it drives
-# over the simulator control channel of Bridle spec section 11.1) against the feat/bridle branch, so a
-# change on either side that breaks the other shows within a day. A private
-# Home IO Control needs the repository secret HIOC_READ_TOKEN (read access to laberning/home_io_control);
-# without it the workflow token is used.
+# over the simulator control channel of Bridle spec section 11.1) against its main branch, so a
+# change on either side that breaks the other shows within a day.
 on:
   schedule:
     - cron: "0 3 * * *"
@@ -14,17 +12,15 @@ jobs:
   fullstack:
     runs-on: ubuntu-26.04
     env:
-      HIOC_BRANCH: feat/bridle
+      HIOC_BRANCH: main
     steps:
       - uses: actions/checkout@v7
       # Skips with a notice while the branch is not on GitHub, instead of failing every night.
       - name: Find Home IO Control's branch
         id: find
-        env:
-          TOKEN: ${{ secrets.HIOC_READ_TOKEN || github.token }}
         run: |
           if git ls-remote --exit-code --heads \
-               "https://x-access-token:${TOKEN}@github.com/laberning/home_io_control.git" "$HIOC_BRANCH" >/dev/null; then
+               "https://github.com/laberning/home_io_control.git" "$HIOC_BRANCH" >/dev/null; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::home_io_control@$HIOC_BRANCH is not on GitHub; full-stack run skipped"
@@ -36,7 +32,6 @@ jobs:
           repository: laberning/home_io_control
           ref: ${{ env.HIOC_BRANCH }}
           path: home_io_control
-          token: ${{ secrets.HIOC_READ_TOKEN || github.token }}
       - if: steps.find.outputs.available == 'true'
         run: sudo apt-get update && sudo apt-get install -y libgtest-dev python3-yaml
       - if: steps.find.outputs.available == 'true'

@@ -13,14 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Compare
-        # While laberning/bridle is private the secret BRIDLE_READ_TOKEN gives read access to its tags.
-        env:
-          BRIDLE_READ_TOKEN: ${{ secrets.BRIDLE_READ_TOKEN }}
         run: |
           have="$(sed -n 's/^tag=//p' BRIDLE_VERSION)"
           have_protocol="$(sed -n 's/^protocol=//p' BRIDLE_VERSION)"
           url="https://github.com/laberning/bridle.git"
-          if [ -n "$BRIDLE_READ_TOKEN" ]; then url="https://x-access-token:${BRIDLE_READ_TOKEN}@github.com/laberning/bridle.git"; fi
           latest="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$url" 'bridle-v*' 2>/dev/null \
             | sed 's#.*refs/tags/##' | grep -E '^bridle-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
           latest_version="${latest#bridle-v}"
