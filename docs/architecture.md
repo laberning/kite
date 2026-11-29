@@ -147,7 +147,7 @@ The clock capture of an `END` shares its register with the clear-channel check's
 off from before the compare is written until the compare has fired or been cancelled, and a frame whose `END` set its
 flag while the capture was off is counted lost ([ADR 0013](adr/0013-a-frame-the-radio-could-not-deliver-intact-is-counted.md)).
 The capture costs a transmission no time: a strobe slot armed at its earliest start has only the 20 µs the core allows
-from its clock reading to the armed transmitter (every slot of the conformance carrier is), so the gate takes no
+from its clock reading to the armed transmitter (every slot of the conformance carrier is armed within 6 to 9 µs of it), so the gate takes no
 hardware step when the capture is off already, which it
 is for every slot after the first, and a main frame with `then_rx` switches the capture on in the handler that ends it
 ([ADR 0014](adr/0014-the-end-capture-never-spends-time-between-two-strobe-slots.md)).

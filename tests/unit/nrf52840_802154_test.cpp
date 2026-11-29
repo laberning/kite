@@ -928,7 +928,8 @@ StrobeRun run_scheduled_strobe(SharedRegisterHw &hw, EndCaptureGate &gate, size_
 }
 
 TEST(Nrf52840StrobeThroughTheGate, ASlotAfterTheFirstTakesNoHardwareStepFromTheGate) {
-  // Every slot of the carrier is armed at its earliest start, with the core's 20 µs arming margin as its whole budget.
+  // Every slot of the carrier is armed at or within a few µs of its earliest start, with little more than the core's
+  // 20 µs arming margin as its budget.
   // The gate adds nothing to that: the capture is already off after the first slot.
   SharedRegisterHw hw;
   EndCaptureGate gate;

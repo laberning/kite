@@ -352,7 +352,8 @@ constexpr uint32_t lost_frame_t_us(bool frame_active, uint32_t stamp_us, uint32_
 ///   and never read against a register that holds a compare.
 ///
 /// **The capture never costs a transmission time.** A strobe slot whose gap is no longer than the radio's lead
-/// (a 32-byte frame every 1340 µs) is armed at its earliest start: from the core's clock reading to the armed
+/// (a 32-byte frame every 1340 µs, below `STROBE_MIN_GAP_US`) is armed at its earliest start, and one at the least gap
+/// the radio states only 6 to 9 µs after it: from the core's clock reading to the armed
 /// transmitter the handler that ends a slot has the core's 20 µs arming margin, and the last of it, from the TXEN
 /// compare to the chain that starts the transmitter, is as little as MIN_ARM_US. The sequences therefore take no
 /// hardware step when the capture is off already (disable_capture()), and the port switches the capture on only once a

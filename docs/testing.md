@@ -61,8 +61,8 @@ radio, which does not run the nRF52840 port's register code, and the host tests 
 its registers, not its timing. A change to a port's radio code is therefore not done until Q8 and Q10 have run on
 hardware (the Bridle conformance runner against a reference radio, see [On hardware](#on-hardware)). The simulator
 never executes port code, so a regression in a port's arming path passes every host test and the simulator's
-conformance run and shows only on the board: the conformance carrier of Q8 and Q10 sends 32-byte frames with the gap the reference radio states (1351 µs period for Kite's 71 µs), which arms every strobe slot at its earliest
-start with the core's 20 µs arming margin as the whole budget, where Q4's frames leave about 600 µs, so Q8 and Q10 are
+conformance run and shows only on the board: the conformance carrier of Q8 and Q10 sends 32-byte frames with the gap the reference radio states (1351 µs period for Kite's 71 µs), which arms every strobe slot within
+6 to 9 µs of its earliest start, with the core's 20 µs arming margin and those few µs as the whole budget, where Q4's frames leave about 600 µs, so Q8 and Q10 are
 the checks that fail first when time is spent between two slots. The host tests count the hardware steps of that path
 (`Nrf52840StrobeThroughTheGate` runs a 433-slot strobe and its main frame), and a development build reports the time it
 takes (`slot gap`, see the development-build fields below); read it after any change to `radio_802154.cpp`'s transmit
@@ -300,9 +300,8 @@ reads `longest us/runs`: the longest run in µs and how many runs were measured,
   the core and the port's arming between two frames. The core plans a slot no earlier than its own clock reading plus
   the radio's lead (the 40 µs ramp-up and the 20 µs the core allows for arming), so a slot whose gap after the frame
   before it is shorter than that lead plus the handler's time before the core reads the clock goes out late, and its
-  lateness adds up over the train until a slot is skipped. The conformance carrier (32-byte frames every 1340 µs) leaves
-  a gap of 60 µs, exactly the lead, so every one of its slots is late by that handler time; Q4's frames leave about
-  600 µs. The gap the port needs is in [Architecture](architecture.md#the-least-gap-between-two-strobe-slots).
+  lateness adds up over the train until a slot is skipped. The conformance carrier (32-byte frames every 1351 µs) leaves
+  a gap of 71 µs, the least gap the port states, 11 µs over the lead; Q4's frames leave about 600 µs. The gap the port needs is in [Architecture](architecture.md#the-least-gap-between-two-strobe-slots).
 - `tx ends N of M, short now S max L`: the frames of the last transmission train (a strobe or a single frame) against
   the `END` events the radio itself raised for them, counted by a hardware counter (TIMER4, fed by a PPI channel that is
   on from start-up) that the handler does not touch. `M` is the frames the port armed, `N` the ends
