@@ -42,6 +42,7 @@ hal::RadioInfo radio_info() {
   info.ramp_up_us = RAMP_UP_US;
   info.rssi_ready_us = RSSI_READING_MAX_US;
   info.strobe_jitter_us = STROBE_JITTER_US;
+  info.strobe_min_gap_us = STROBE_MIN_GAP_US;
   return info;
 }
 

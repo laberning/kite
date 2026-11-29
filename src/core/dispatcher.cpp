@@ -12,6 +12,7 @@
 #include "core/strobe.h"
 #include "core/time.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -269,6 +270,7 @@ size_t Dispatcher::build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity) {
     descriptor.max_payload_bytes = radio.max_payload_bytes;
     descriptor.max_preamble_bytes = radio.max_preamble_bytes;
     descriptor.strobe_jitter_us = radio.strobe_jitter_us;
+    descriptor.strobe_min_gap_us = radio.strobe_min_gap_us;
     descriptor.caps = radio.caps;
     uint8_t value[MAX_EVENT_BODY];
     ByteWriter vw(value, sizeof(value));
@@ -588,11 +590,15 @@ bool Dispatcher::strobe_ok_(uint8_t radio, const codec::Strobe &s) const {
   if (s.counter_width < 1 || s.counter_width > STROBE_COUNTER_WIDTH_MAX ||
       static_cast<uint32_t>(s.counter_offset) + s.counter_width > s.frame_len || s.counter_unit_ns == 0)
     return false;
-  // A strobe frame uses the profile's standard preamble; both spacings must leave room for its air
-  // time and the radio's ramp-up.
-  const auto frame_ns =
-      static_cast<uint64_t>(us_to_ns(ieee802154::tx_airtime_us(s.frame_len) + radios_.info(radio).ramp_up_us));
-  return s.period_ns >= frame_ns && s.main_gap_ns >= frame_ns &&
+  // A strobe frame uses the profile's standard preamble; both spacings must leave room for its air time and the
+  // radio's ramp-up, and the period also the least gap the radio states (spec §5), so a slot is never sent late for
+  // want of time between two frames.
+  const hal::RadioInfo &info = radios_.info(radio);
+  const uint32_t airtime_us = ieee802154::tx_airtime_us(s.frame_len);
+  const auto frame_ns = static_cast<uint64_t>(us_to_ns(airtime_us + info.ramp_up_us));
+  const auto period_min_ns =
+      static_cast<uint64_t>(us_to_ns(airtime_us + std::max<uint32_t>(info.ramp_up_us, info.strobe_min_gap_us)));
+  return s.period_ns >= period_min_ns && s.main_gap_ns >= frame_ns &&
          static_cast<uint64_t>(s.count) * s.period_ns <= STROBE_TRAIN_MAX_NS;
 }
 

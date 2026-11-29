@@ -31,7 +31,7 @@ simulated clock.
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
@@ -61,7 +61,7 @@ radio, which does not run the nRF52840 port's register code, and the host tests 
 its registers, not its timing. A change to a port's radio code is therefore not done until Q8 and Q10 have run on
 hardware (the Bridle conformance runner against a reference radio, see [On hardware](#on-hardware)). The simulator
 never executes port code, so a regression in a port's arming path passes every host test and the simulator's
-conformance run and shows only on the board: the conformance carrier of Q8 and Q10 sends 32-byte frames every 1340 µs, which arms every strobe slot at its earliest
+conformance run and shows only on the board: the conformance carrier of Q8 and Q10 sends 32-byte frames with the gap the reference radio states (1351 µs period for Kite's 71 µs), which arms every strobe slot at its earliest
 start with the core's 20 µs arming margin as the whole budget, where Q4's frames leave about 600 µs, so Q8 and Q10 are
 the checks that fail first when time is spent between two slots. The host tests count the hardware steps of that path
 (`Nrf52840StrobeThroughTheGate` runs a 433-slot strobe and its main frame), and a development build reports the time it
@@ -124,7 +124,7 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
@@ -481,7 +481,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 

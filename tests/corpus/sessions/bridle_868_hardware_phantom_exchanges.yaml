@@ -1,10 +1,10 @@
-protocol: '0.9'
+protocol: '0.10'
 header:
   host_version: null
   firmware_version: 0.0.0-dev+g1ba8ce2
   board: xiao-nrf52840-sx1262
   mcu: nrf52840
-  proto: '0.9'
+  proto: '0.10'
   reset_cause: soft
   radios:
   - radio: 0
@@ -23,6 +23,7 @@ header:
       at_time: true
       rx_scan: true
       cca: true
+    strobe_min_gap_us: 0
   - radio: 1
     chip: sx1262
     profiles:
@@ -37,6 +38,7 @@ header:
     caps:
       rx_scan: true
       cca: true
+    strobe_min_gap_us: 0
 source:
   origin: own-hardware
   recorded_by: 'Bench 2026-10-24: an ESP32-C3 host (config/esp32c3-supermini-bridle-868-phantom.yaml)
@@ -52,7 +54,8 @@ migrated:
   - 0.6->0.7
   - 0.7->0.8
   - 0.8->0.9
-  tool: bridle-protocol 0.9.0
+  - 0.9->0.10
+  tool: bridle-protocol 0.10.0
   original_sha256: b015924331d1dbf82c7f3966974eede0b97e63ceb36e74053a4d70072125b4c9
 messages:
 - dir: coproc_to_host
@@ -83,13 +86,13 @@ messages:
   fields: {}
 - dir: coproc_to_host
   host_ms: 2099
-  hex: 803b0100090100050000000112302e302e302d6465762b673162613863653202147869616f2d6e726635323834302d737831323632031800010001004063598f00ccd193d8087d000005000f00000003180100010200c05570338025db33f71693ff1f00000c00000004011b0501036628
+  hex: 803b01000a0100050000000112302e302e302d6465762b673162613863653202147869616f2d6e726635323834302d737831323632031a00010001004063598f00ccd193d8087d000005000f0000000000031a0100010200c05570338025db33f71693ff1f00000c000000000004011b05010340a2
   msg_type: ready
   seq: 59
   fields:
     cmd_seq: 1
     proto_major: 0
-    proto_minor: 9
+    proto_minor: 10
     mcu: nrf52840
     caps:
       bootloader: true
@@ -117,6 +120,7 @@ messages:
           at_time: true
           rx_scan: true
           cca: true
+        strobe_min_gap_us: 0
     - id: radio
       value:
         radio: 1
@@ -133,6 +137,7 @@ messages:
         caps:
           rx_scan: true
           cca: true
+        strobe_min_gap_us: 0
     - id: event_queue_depth
       value: 27
     - id: reset_cause

@@ -37,6 +37,8 @@ struct RadioInfo {
                                    ///< extends a scan's dwell (spec §3.1); core::reading::deadline_us() adds it.
   uint16_t ramp_up_us{0};          ///< From starting a TX or RX to it being on air or listening, in µs.
   uint16_t strobe_jitter_us{0};    ///< Worst-case error of a timed frame start, in µs; 0 without cap `strobe`.
+  uint16_t strobe_min_gap_us{0};  ///< The least gap, in µs, between the end of a strobe frame and the start of the next
+                                  ///< that the port keeps on time (spec §4, §5); 0 = the ramp-up is the only limit.
 
   /// The least time between reading the clock and a TxRequest::start_us the port can still meet:
   /// the ramp-up plus TX_ARM_MARGIN_US.

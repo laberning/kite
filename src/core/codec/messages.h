@@ -65,6 +65,8 @@ struct RadioDescriptor {
   uint16_t max_preamble_bytes{0};  ///< Longest `tx.preamble_bytes` on a per-packet-preamble profile; 0 without.
   uint16_t strobe_jitter_us{0};    ///< Worst-case strobe slot error; 0 without radio cap `strobe`.
   uint32_t caps{0};                ///< `msg::radio_caps` bits.
+  uint16_t strobe_min_gap_us{
+      0};  ///< Least gap between two strobe frames the radio keeps on time; 0 = only the ramp-up.
 };
 /// Decodes a `radio` info value; false unless it is exactly the descriptor (`msg::RADIO_DESCRIPTOR_BYTES`).
 bool decode(const uint8_t *value, size_t len, RadioDescriptor &out);

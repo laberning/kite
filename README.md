@@ -42,7 +42,7 @@ The release files are named `kite-<version>-<image>.uf2`. [Boards](docs/boards.m
 
 ## Status
 
-Kite implements every command and event of Bridle protocol 0.9 for both radios and passes the specification's
+Kite implements every command and event of Bridle protocol 0.10 for both radios and passes the specification's
 conformance checks on a simulator. The 2.4 GHz checks were run on hardware; the 868 MHz radio's transmit bytes and
 timing, receive, clear-channel check and false preambles were measured under protocol 0.4 and have not been repeated.
 [Testing](docs/testing.md) says what was run and what each result was, and the

@@ -372,9 +372,24 @@ TEST_F(DispatcherTest, StrobeCounterMustLieInsideTheTemplate) {
   expect_strobe_limit(*this, [](codec::Tx &tx, bool ok) { tx.strobe.counter_unit_ns = ok ? 1 : 0; }, "counter unit 0");
 }
 
-TEST_F(DispatcherTest, StrobePeriodMustCoverAirtimeAndRampUp) {
-  // A 3-byte template: (4+1+1+3+2)*32 = 352 µs on air + 40 µs ramp-up = 392 µs.
-  expect_strobe_limit(*this, [](codec::Tx &tx, bool ok) { tx.strobe.period_ns = ok ? 392000 : 391999; }, "period");
+TEST_F(DispatcherTest, StrobePeriodMustLeaveTheGapTheRadioStates) {
+  // A 3-byte template: (4+1+1+3+2)*32 = 352 µs on air. The model's radio states a gap of 71 µs (spec §5): 423 µs.
+  ASSERT_EQ(core.infos[0].strobe_min_gap_us, kite::models::nrf52840::STROBE_MIN_GAP_US);
+  ASSERT_EQ(core.infos[0].strobe_min_gap_us, 71);
+  expect_strobe_limit(*this, [](codec::Tx &tx, bool ok) { tx.strobe.period_ns = ok ? 423000 : 422999; }, "period");
+}
+
+TEST_F(DispatcherTest, StrobePeriodMustCoverAirtimeAndRampUpWhenTheGapIsLess) {
+  // A radio that states no gap, or one below its ramp-up, is held to the ramp-up: 352 µs on air + 40 µs = 392 µs.
+  for (const uint16_t stated : {0, 10}) {
+    SCOPED_TRACE(stated);
+    core.infos[0].strobe_min_gap_us = stated;
+    expect_strobe_limit(*this, [](codec::Tx &tx, bool ok) { tx.strobe.period_ns = ok ? 392000 : 391999; }, "period");
+  }
+}
+
+TEST_F(DispatcherTest, StrobeMainGapMustCoverAirtimeAndRampUp) {
+  // The gap a radio states is the one between strobe frames: the main frame follows at airtime + ramp-up at least.
   expect_strobe_limit(*this, [](codec::Tx &tx, bool ok) { tx.strobe.main_gap_ns = ok ? 392000 : 391999; }, "main gap");
 }
 
@@ -930,6 +945,7 @@ TEST_F(DispatcherTest, ReadyCarriesEveryRequiredInfoTlv) {
   EXPECT_EQ(v.radios[0].max_payload_bytes, 125);
   EXPECT_EQ(v.radios[0].max_preamble_bytes, core.infos[0].max_preamble_bytes);
   EXPECT_EQ(v.radios[0].strobe_jitter_us, core.infos[0].strobe_jitter_us);  // in the descriptor, with cap strobe
+  EXPECT_EQ(v.radios[0].strobe_min_gap_us, core.infos[0].strobe_min_gap_us);
   EXPECT_EQ(v.depth, static_cast<int>(EVENT_CAPACITY));
   EXPECT_EQ(v.cause, static_cast<int>(::bridle::ResetCause::WATCHDOG));
 }
@@ -954,6 +970,7 @@ TEST_F(DispatcherTest, ReadyCarriesExactlyTheInfoTlvsOfTheSpec) {
 TEST_F(DispatcherTest, ReadyListsEveryRadioWithItsOwnDescriptor) {
   kite::hal::RadioInfo second = core.infos[0];
   second.strobe_jitter_us = 30;
+  second.strobe_min_gap_us = 90;
   second.chip = ::bridle::Chip::SX1262;
   core.add_radio(second);
   uint8_t body[MAX_EVENT_BODY];
@@ -963,6 +980,7 @@ TEST_F(DispatcherTest, ReadyListsEveryRadioWithItsOwnDescriptor) {
   EXPECT_EQ(v.radios[1].radio, 1);
   EXPECT_EQ(v.radios[1].chip, static_cast<uint16_t>(::bridle::Chip::SX1262));
   EXPECT_EQ(v.radios[1].strobe_jitter_us, 30);
+  EXPECT_EQ(v.radios[1].strobe_min_gap_us, 90);
 }
 
 TEST_F(DispatcherTest, ReadyDoesNotFitATooSmallBuffer) {

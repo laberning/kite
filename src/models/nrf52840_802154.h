@@ -33,18 +33,21 @@ static constexpr uint16_t RAMP_UP_US = 40;
 /// enter. What remains is the 1 µs granularity of the 1 MHz timer, under 1 µs of PPI and ramp-up
 /// variation, and margin for both; the bench check Q4 confirms it.
 ///
-/// It describes a slot that goes out at its planned start. The core arms a slot from the handler of the one before it
-/// and plans it no earlier than its clock reading plus `RAMP_UP_US` and `hal::TX_ARM_MARGIN_US`; the reading comes 2 to
-/// 5 µs after that slot's `PHYEND`, and the compare and PPI chain are armed 8 to 14 µs after the reading, inside the
-/// margin. A slot is therefore on time only when its gap to the slot before it (period minus airtime) is at least
-/// 62 to 65 µs. Below that it starts late by the missing gap, the lateness adds up, and a slot more than half a period
-/// behind is skipped and counted in `strobe_late` (at a gap of 40 µs, one slot in 27 to 31); the jitter above holds
-/// only from that gap on.
-/// \todo The bench measured up to 40 µs from a slot's end to the next slot armed and 6 to 7 skipped of 433 slots at a
-/// gap of 60 µs. That count means the slots fell about 11 µs behind each, not 2 to 5 µs (which would skip 1 to 3), so
-/// the least gap on the bench is nearer 71 µs; the reading delay and the 8 to 14 µs of arming have no direct
-/// measurement.
+/// It describes a slot that goes out at its planned start, which holds for every period the radio accepts
+/// (`STROBE_MIN_GAP_US`). The core arms a slot from the handler of the one before it and plans it no earlier than its
+/// clock reading plus `RAMP_UP_US` and `hal::TX_ARM_MARGIN_US`; the reading comes 2 to 5 µs after that slot's `PHYEND`,
+/// and the compare and PPI chain are armed 8 to 14 µs after the reading, inside the margin.
 static constexpr uint16_t STROBE_JITTER_US = 5;
+
+/// The least gap, in µs, between the end of one strobe frame and the start of the next that the port starts on time
+/// (`strobe_min_gap_us` in `ready`): a `tx` whose strobe period leaves less is answered `out_of_range`. A slot is on
+/// time only when the gap covers the ramp-up, the core's arming margin and the reading delay after `PHYEND`, 62 to
+/// 65 µs by those figures. Below it a slot starts late by the missing gap, the lateness adds up, and a slot more than
+/// half a period behind is skipped and counted in `strobe_late`. The bench counted 6 to 7 skipped slots of 433 at a gap
+/// of 60 µs, which puts the least gap nearer 71 µs, the stated figure.
+/// \todo The reading delay and the 8 to 14 µs of arming have no direct measurement; the stated gap rests on the
+/// bench count of skipped slots and on the conformance check Q4, which sends a train at exactly this gap.
+static constexpr uint16_t STROBE_MIN_GAP_US = 71;
 
 /// The radio's descriptor: one 802.15.4 radio, channel centres 2405..2480 MHz (spec §1),
 /// `max_payload_bytes` 125 (a 127-byte PSDU minus the FCS the radio appends), TX power -40..+8 dBm.

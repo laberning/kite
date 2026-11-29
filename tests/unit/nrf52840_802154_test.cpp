@@ -32,6 +32,9 @@ TEST(Nrf52840Model, DescriptorMatchesTheAdvertisedRadio) {
   EXPECT_EQ(info.ramp_up_us, RAMP_UP_US);
   EXPECT_EQ(info.strobe_jitter_us, STROBE_JITTER_US);
   EXPECT_LE(info.strobe_jitter_us, 50);  // spec §11 Q4 bound
+  EXPECT_EQ(info.strobe_min_gap_us, STROBE_MIN_GAP_US);
+  EXPECT_GE(info.strobe_min_gap_us, info.ramp_up_us + kite::hal::TX_ARM_MARGIN_US)
+      << "a slot is armed after the ramp-up and the core's arming margin";
 }
 
 TEST(Nrf52840Model, DescriptorCarriesTheCapsHomeIoControlRequires) {

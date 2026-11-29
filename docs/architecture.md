@@ -8,7 +8,7 @@ the rules that keep its core portable.
 
 | Part | Where | What it is |
 |---|---|---|
-| Bridle release | [`src/bridle/`](../src/bridle/), [`tests/bridle/`](../tests/bridle/), [`BRIDLE_VERSION`](../BRIDLE_VERSION) | The generated headers of the Bridle release the firmware implements ([specification](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md)); `BRIDLE_VERSION` names the tag, the commit and the hashes |
+| Bridle release | [`src/bridle/`](../src/bridle/), [`tests/bridle/`](../tests/bridle/), [`BRIDLE_VERSION`](../BRIDLE_VERSION) | The generated headers of the Bridle release the firmware implements ([specification](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md)); `BRIDLE_VERSION` names the tag, the commit and the hashes |
 | Codec | [`src/core/codec/`](../src/core/codec/) | COBS, CRC-16/KERMIT, framing, every message body; passes every spec vector, both ways |
 | Core | [`src/core/`](../src/core/) | Command dispatcher, event queue, host links, timers, strobe, idle scan and one state machine per radio; portable C++17 |
 | Chip models and ports | [`src/models/`](../src/models/), [`src/ports/`](../src/ports/) | What each chip advertises and how long it takes, and the nRF52840 and SX1262 implementations of the hardware interfaces |
@@ -23,7 +23,7 @@ The layers in detail follow.
 | Layer | Where | Contains | Builds on |
 |---|---|---|---|
 | Codec | `src/core/codec/` | COBS, CRC-16/KERMIT, framing, one decode/encode pair per message body | the host and the firmware |
-| Core | `src/core/` | Wrap-safe time (`time.h`), the 802.15.4 and `gfsk_raw` PHY facts (`profile_802154.h`, `profile_gfsk.h`), the critical-section guard (`critical_section.h`), the longest-critical-section measurement of a development build (`critical_meter.h`) and when its report goes out (`report_schedule.h`), the counters (`stats.h`), the lock-free byte ring between an interrupt and the main loop (`byte_ring.h`), the single ordered event queue with its reserved reply slots and drop rules (`event_queue.h`), the host links with link selection and the message counter (`host_link.h`), the interface for validated radio commands (`core_commands.h`), the dispatcher with the spec's check order, one reply per command (`ack`), the atomic `set_params`, the pending reboot and the `ready` builder (`dispatcher.h`), the character time of a UART frame (`uart_timing.h`), the bounded busy-wait every port wait on a register is built on (`bounded_wait.h`), the logical timers on the platform's one alarm (`timer_queue.h`), the `log` events (`logger.h`), the strobe scheduler (`strobe.h`), the idle scan (`scan.h`), the `get_rssi` reply measurement that only a build with `KITE_RSSI_PROBE` runs (`rssi_probe.h`), one radio's state machine with the retune guard, the preamble and sync timers, receive and transmit paths (`radio.h`; on 802.15.4 a port passes the PHR length with `on_frame_start` and the core drops a frame below the host's `rx_min_psdu` without an event, counts it in `rx_short` and still lets it hold a retune and the scan, as [spec §4](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#4-parameters-profiles-and-info-tlvs) describes), and the core that owns the radios and wires commands and events together (`kite_core.h`) | the host and the firmware |
+| Core | `src/core/` | Wrap-safe time (`time.h`), the 802.15.4 and `gfsk_raw` PHY facts (`profile_802154.h`, `profile_gfsk.h`), the critical-section guard (`critical_section.h`), the longest-critical-section measurement of a development build (`critical_meter.h`) and when its report goes out (`report_schedule.h`), the counters (`stats.h`), the lock-free byte ring between an interrupt and the main loop (`byte_ring.h`), the single ordered event queue with its reserved reply slots and drop rules (`event_queue.h`), the host links with link selection and the message counter (`host_link.h`), the interface for validated radio commands (`core_commands.h`), the dispatcher with the spec's check order, one reply per command (`ack`), the atomic `set_params`, the pending reboot and the `ready` builder (`dispatcher.h`), the character time of a UART frame (`uart_timing.h`), the bounded busy-wait every port wait on a register is built on (`bounded_wait.h`), the logical timers on the platform's one alarm (`timer_queue.h`), the `log` events (`logger.h`), the strobe scheduler (`strobe.h`), the idle scan (`scan.h`), the `get_rssi` reply measurement that only a build with `KITE_RSSI_PROBE` runs (`rssi_probe.h`), one radio's state machine with the retune guard, the preamble and sync timers, receive and transmit paths (`radio.h`; on 802.15.4 a port passes the PHR length with `on_frame_start` and the core drops a frame below the host's `rx_min_psdu` without an event, counts it in `rx_short` and still lets it hold a retune and the scan, as [spec §4](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#4-parameters-profiles-and-info-tlvs) describes), and the core that owns the radios and wires commands and events together (`kite_core.h`) | the host and the firmware |
 | HAL | `src/hal/` | Interfaces only: `RadioHal` and `CoreEvents` (`radio_hal.h`, `core_events.h`), `PlatformHal` (`platform_hal.h`), `LinkHal` (`link_hal.h`), `SpiBus` (`spi_bus.h`: the wires of an SX126x radio) | the host and the firmware |
 | Models | `src/models/` | A chip's radio as data and pure functions: `nrf52840_802154.h` (advertised radio, TX power steps, frequency register, reset cause) and `nrf52840_uarte_rx.h` (the UART receive path's buffers, byte count rules and loss count), `nrf52840_spim.h` (the longest a SPI transfer may take) and `sx1262_gfsk.h` (advertised radio, the modem and packet register encodings, the receiver bandwidth grid, the interrupt bits, the timing constants) | ports and the simulator |
 | Simulator | `sim/` | Lockstep simulated time (`sim_clock.h`), the platform on it (`sim_platform.h`), host links with a bounded outbound buffer and a hold switch (`sim_link.h`), the air with frames of both profiles (`sim_air.h`), what every simulated radio shares (`sim_radio_base.h`), the nRF52840 802.15.4 radio (`sim_radio.h`) and the SX1262 `gfsk_raw` radio (`sim_gfsk_radio.h`) on it, the whole dual-band device with its core and its restarts (`sim_device.h`), the spec's control channel that drives it (`control.h`) and the trace writer (`trace.h`); `sim/main.cpp` is the `kite-sim` program | the core's HAL, the models |
@@ -81,7 +81,7 @@ reading needs, and the scan then goes on with the next frequency of the list ([A
 
 The core knows a frame is arriving only when the radio's port reports it. A `rx_on` that retunes without `force`, an
 `rx_scan` or a scan hop that is handled between the chip detecting a frame and the port reporting it is carried out
-at once and cuts the frame off, although [spec §2.2](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#22-framing)
+at once and cuts the frame off, although [spec §2.2](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#22-framing)
 asks it to wait. The window is short and differs per port:
 
 | Port | Window | Why |
@@ -161,25 +161,29 @@ timer compare and the PPI chain armed 8 to 14 µs after the reading (6 to 12 µs
 `MIN_ARM_US`). A slot therefore goes out at its planned start when the gap to the slot before it (period minus
 airtime) is at least 40 + 20 + (2 to 5) = **62 to 65 µs**.
 
-Below that gap the port is not wrong, it is late: each slot starts at the earliest start, which is 60 µs plus the
-reading delay after the end of the slot before it, so it falls behind its plan by the missing gap and the lateness
-adds up along the train. The frame's countdown carries the start it really has. A slot that would start more than half
-a period behind its plan is skipped and counted in `strobe_late` of `tx_done`, and the lateness starts again from zero.
-At the shortest period the Bridle specification allows, airtime plus ramp-up (a gap of 40 µs; 1320 µs for a 32-byte
-template), a slot falls 22 to 25 µs further behind each time, so one slot in 27 to 31 is skipped. The conformance
-carrier of Q8 and Q10 (433 slots of 32 bytes every 1340 µs, a gap of 60 µs) is just below the limit: on the bench the
-longest time from a slot's end to the next slot armed reached 33 to 40 µs and the reference radio's `tx_done` reported
-`strobe_late` 6 to 7 of 433.
+Below that gap the port would not be wrong, it would be late: each slot starts at the earliest start, which is 60 µs
+plus the reading delay after the end of the slot before it, so it falls behind its plan by the missing gap and the
+lateness adds up along the train. The frame's countdown carries the start it really has. A slot that would start more
+than half a period behind its plan is skipped and counted in `strobe_late` of `tx_done`, and the lateness starts again
+from zero. At the shortest period the Bridle specification of 0.9 allowed, airtime plus ramp-up (a gap of 40 µs; 1320 µs
+for a 32-byte template), a slot fell 22 to 25 µs further behind each time, so one slot in 27 to 31 was skipped. A
+carrier of 433 slots of 32 bytes every 1340 µs (a gap of 60 µs) was just below the limit: on the bench the longest time
+from a slot's end to the next slot armed reached 33 to 40 µs and the reference radio's `tx_done` reported `strobe_late`
+6 to 7 of 433.
 
-The bench count does not fit a reading 2 to 5 µs after `PHYEND`. At the carrier's gap a slot falls behind by the
-reading delay alone, and a lateness growing 2 to 5 µs per slot passes half a period (670 µs) once in 135 to 336 slots,
-1 to 3 times in 433. Seven skipped slots mean the slots fell behind by about 11 µs each on average, so the least gap on
-the bench is nearer 71 µs, and at the shortest period one slot in about 22 is skipped. The reading delay has no direct
-measurement yet.
+The bench count does not fit a reading 2 to 5 µs after `PHYEND`. At that gap a slot falls behind by the reading delay
+alone, and a lateness growing 2 to 5 µs per slot passes half a period (670 µs) once in 135 to 336 slots, 1 to 3 times in
+433. Seven skipped slots mean the slots fell behind by about 11 µs each on average, so the least gap on the bench is
+nearer 71 µs. The reading delay has no direct measurement yet.
 
-The `strobe_jitter_us` of 5 µs in `ready` describes a slot that goes out at its planned start and so holds only for a gap
-of 62 µs or more. The SX1262 port has no such limit: its radio advertises neither `strobe` nor `at_time`, so it
-sends no slots and no timed frames, only one frame after a long preamble.
+**What the port states.** `ready` carries `strobe_min_gap_us` 71 (`STROBE_MIN_GAP_US`), next to the `strobe_jitter_us`
+of 5 µs, which describes a slot that goes out at its planned start and so holds for every period the dispatcher
+accepts. A `tx` whose strobe leaves a smaller gap between two frames is answered `out_of_range` naming `strobe`
+([spec §5](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#5-tx-preamble-and-the-strobe)) and
+nothing is sent. The hub's wake-up train leaves 648 µs, so nothing on the air changes for it. The conformance check Q4
+sends a short train at exactly 71 µs and expects no late slot. The SX1262 port has no such limit: its radio advertises
+neither `strobe` nor `at_time`, so it sends no slots and no timed frames, only one frame after a long preamble, and
+states a gap of 0.
 
 ## Known points
 

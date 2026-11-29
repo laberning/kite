@@ -13,13 +13,13 @@ Two UART signals join the two boards, and the grounds; a reset wire is optional:
 |---|---|---|
 | UART, ESP32 TX to the board's RX | ESP32 to board | 3.3 V logic |
 | UART, board's TX to ESP32 RX | board to ESP32 | the lines cross: a TX goes to an RX |
-| Reset (optional) | ESP32 to board | lets the host restart the board; active low, one 10 ms pulse ([spec §2.1](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#21-transport-bindings)); join it to the reset pin or pad your board's maker marks as reset |
+| Reset (optional) | ESP32 to board | lets the host restart the board; active low, one 10 ms pulse ([spec §2.1](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#21-transport-bindings)); join it to the reset pin or pad your board's maker marks as reset |
 | Ground | | join the grounds of the two boards |
 
 The UART runs at 1 000 000 baud, 8N1, no flow control. The ESP32 must be set to the same rate: a board built for
 another rate (a [build option](development.md#firmware-on-the-bench), for a host or an adapter that cannot send a
 clean 1 Mbaud) stays silent otherwise; the lowest rate a host that receives at 2.4 GHz can use is in
-[spec §2.1](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#21-transport-bindings). 1 Mbaud is
+[spec §2.1](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#21-transport-bindings). 1 Mbaud is
 verified with an ESP32-C3 running Home IO Control as host (11 of 11 resets, no link errors,
 [Testing](testing.md#bench-record)).
 

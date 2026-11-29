@@ -66,6 +66,7 @@ bool decode(const uint8_t *value, size_t len, RadioDescriptor &out) {
   out.max_preamble_bytes = r.u16();
   out.strobe_jitter_us = r.u16();
   out.caps = r.u32();
+  out.strobe_min_gap_us = r.u16();
   // done() already implies the size; the explicit check keeps the constant tied to the layout.
   return r.done() && len == msg::RADIO_DESCRIPTOR_BYTES;
 }
@@ -82,6 +83,7 @@ bool encode(const RadioDescriptor &in, ByteWriter &w) {
   w.u16(in.max_preamble_bytes);
   w.u16(in.strobe_jitter_us);
   w.u32(in.caps);
+  w.u16(in.strobe_min_gap_us);
   return w.ok();
 }
 

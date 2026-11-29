@@ -61,6 +61,7 @@ TEST_F(SimRadioTest, AdvertisesTheModelsDescriptor) {
   EXPECT_EQ(radio.info().ramp_up_us, expected.ramp_up_us);
   EXPECT_EQ(radio.info().caps, expected.caps);
   EXPECT_EQ(radio.info().strobe_jitter_us, expected.strobe_jitter_us);
+  EXPECT_EQ(radio.info().strobe_min_gap_us, expected.strobe_min_gap_us);
 }
 
 TEST_F(SimRadioTest, TxPowerIsRoundedDownToAStepAndEchoed) {
