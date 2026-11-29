@@ -31,7 +31,7 @@ simulated clock.
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
@@ -124,13 +124,13 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
 link must be strong: with the boards further apart the received level was about 40 dB lower and Q4, Q7 and Q8 failed for it), plus a
 3.3 V USB-UART adapter that sends a clean 1 Mbaud (see [development.md](development.md#firmware-on-the-bench)) wired to the DUT's UART pins
-([development.md](development.md#firmware-on-the-bench)): the adapter's RX to the board's TX, its TX
+([boards.md](boards.md#pins-of-each-board)): the adapter's RX to the board's TX, its TX
 to the board's RX, grounds joined. Under WSL2 attach every USB device with usbipd first
 ([development.md](development.md#flashing-from-windows-with-wsl2)). Install the runner's
 dependencies once: `pip install pyserial pyyaml`.
@@ -481,7 +481,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 

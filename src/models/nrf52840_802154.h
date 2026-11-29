@@ -24,7 +24,7 @@ namespace kite::models::nrf52840 {
 
 /// Ramp-up from TXEN/RXEN to on air/listening with `MODECNF0.RU = Fast`, in µs (product
 /// specification, RADIO "Radio timing": 40 µs against 130 µs for the default ramp-up). Fast
-/// ramp-up is what lets a 3-byte strobe frame repeat every 977 µs and the reply window of 300 µs
+/// ramp-up is what lets a 3-byte strobe frame repeat every 1000 µs and the reply window of 300 µs
 /// after a main frame be met.
 static constexpr uint16_t RAMP_UP_US = 40;
 

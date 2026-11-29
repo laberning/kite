@@ -81,8 +81,9 @@ rules (`99-platformio-udev.rules`, see the
 [PlatformIO udev guide](https://docs.platformio.org/en/latest/core/installation/udev-rules.html))
 and membership of the `dialout` group.
 
-A UF2 file needs none of this: `make uf2 BOARD=<env>` prints the path of `firmware.uf2`; double-tap
-reset and drag the file onto the drive that appears in Windows Explorer.
+A UF2 file needs none of this: `make uf2 BOARD=<env>` prints the path of `firmware.uf2`; flash it as described in
+[Flashing](flashing.md#put-it-on-the-board), by double-tap reset and dragging the file onto the drive that appears in
+Windows Explorer.
 
 ## Firmware on the bench
 
@@ -90,33 +91,9 @@ A change to a port's radio code is not done until Q8 and Q10 have run on hardwar
 tests never execute port code ([Testing](testing.md#what-checks-what)).
 
 The boards run the same firmware; only `src/boards/<board>.h` differs. The fourth environment,
-`xiao_nrf52840_sx1262`, adds the SX1262 as radio 1 (below); the plain `xiao_nrf52840` stays single-radio.
+`xiao_nrf52840_sx1262`, adds the SX1262 as radio 1; the plain `xiao_nrf52840` stays single-radio. The pins of every
+board, the wires to the ESP32 and the SX1262's pins are in [Boards](boards.md).
 
-| Board | UART RX (from the ESP32) | UART TX (to the ESP32) | LED |
-|---|---|---|---|
-| ItsyBitsy nRF52840 Express | pin `0` / RX, P0.25 | pin `1` / TX, P0.24 | P0.06 |
-| XIAO nRF52840 | pad D7, P1.12 | pad D6, P1.11 | P0.26 (red, lit by a low level) |
-| Feather nRF52840 Express | pin RX, P0.24 | pin TX, P0.25 | P1.15 |
-
-**XIAO with the Wio-SX1262** (`make build BOARD=xiao_nrf52840_sx1262`). The pin-header Wio-SX1262 stacks on
-the XIAO's pads; the UART wires stay as above. Its pins ([`xiao_nrf52840_sx1262.h`](../src/boards/xiao_nrf52840_sx1262.h)):
-
-| Signal | Pad | nRF pin |
-|---|---|---|
-| NSS | D4 | P0.04 |
-| DIO1 | D1 | P0.03 |
-| BUSY | D3 | P0.29 |
-| RESET | D2 | P0.28 |
-| RXEN (RF switch) | D5 | P0.05 |
-| SCK / MISO / MOSI | D8 / D9 / D10 | P1.13 / P1.14 / P1.15 |
-
-The 30-pin board-to-board variant of the module uses other pads and is not supported. The module's TCXO is
-1.8 V and its antenna must be fitted before the radio transmits. How the port uses the pins is in
-[ADR 0009](adr/0009-the-sx1262-runs-from-the-main-loop-behind-a-bus-interface.md).
-
-The UART is 1 000 000 baud, 8N1, no flow control (spec §2.1): cross the lines (the board's TX to
-the other side's RX), join the grounds, and use 3.3 V logic. 1 Mbaud is verified with an ESP32-C3
-running Home IO Control as host (11 of 11 resets, no link errors, see [testing.md](testing.md)).
 A 3.3 V USB-UART adapter set to 1 Mbaud can stand in for the ESP32. If Kite's boot `ready` arrives on
 the adapter and no command is answered, first check that no USB tool has talked to the board since its
 last reset, or until its port closes or its host falls silent: the board takes the first link that sends a valid
@@ -227,7 +204,7 @@ git tag v0.6.0 && git push origin v0.6.0
 of every file. Take a newer release with
 
 ```bash
-scripts/bridle-update.sh bridle-v0.9.0      # or: --dist DIR for the `dist/` of a local `make release`
+scripts/bridle-update.sh bridle-v0.9.1      # or: --dist DIR for the `dist/` of a local `make release`
 ```
 
 It checks every file against the release's `SHA256SUMS`, writes the headers and `BRIDLE_VERSION`, and pins the
@@ -235,7 +212,7 @@ release's Python wheel in `scripts/requirements-dev.txt`; commit the result on i
 
 - `make bridle-check` fails when a header differs from the hash `BRIDLE_VERSION` names, the wheel pin does not
   match it, or its `protocol=` differs from the header's `PROTO_MAJOR.PROTO_MINOR`. The headers are generated, so `make format` and clang-tidy leave them alone.
-- `scripts/bridle-update.sh --verify bridle-v0.9.0` downloads a release and compares it with what is pinned.
+- `scripts/bridle-update.sh --verify bridle-v0.9.1` downloads a release and compares it with what is pinned.
 - `make tools` installs the pinned wheel into `build/tools/venv/`: the conformance runner, the session tools and the
   bench scripts import it. `BRIDLE_WHEEL=<wheel>` installs a local build or a download of the same file instead (the hash must match); without it, a sibling `../bridle/dist/` wheel with the pinned hash is used.
   While the Bridle repository is private the pinned URL needs credentials: download the wheel with
@@ -253,7 +230,7 @@ between it and its peers. It is the code that ships in the firmware, and nothing
 that qualify the simulator are the ones that will qualify a board.
 
 The simulator has no interface of its own. A program drives it over the control channel of the spec
-([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
+([§11.1](https://github.com/laberning/bridle/blob/bridle-v0.9.1/SPECIFICATION.md#111-simulator-control-channel)), a few lines of text on file descriptors the driver opens; the driver
 of this repository is the spec's conformance runner. Run the simulator by hand only to look at its
 output:
 

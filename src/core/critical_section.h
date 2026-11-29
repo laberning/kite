@@ -14,7 +14,7 @@ namespace kite::core {
 /// @brief Masks the radio and alarm interrupts for its lifetime (ADR 0005).
 ///
 /// Every command handler and every main-loop write to shared core state runs inside one, and keeps
-/// it short: a strobe slot leaves about 600 µs of slack in a 977 µs period, and the budget per
+/// it short: a strobe slot leaves about 600 µs of slack in a 1000 µs period, and the budget per
 /// section is 100 µs. Nothing inside may block or wait.
 class CriticalSection {
  public:

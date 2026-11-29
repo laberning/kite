@@ -13,4 +13,4 @@ knows one repository can work in the other.
   protocol change goes to [Bridle](https://github.com/laberning/bridle) first; `scripts/bridle-update.sh`
   then brings the new release in as one reviewable commit.
 - Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, …).
-- A decision that shapes the code gets an ADR in [`docs/adr/`](docs/adr/README.md).
+- A decision that shapes the code gets a record in the [Architecture Decision Records](docs/adr/README.md).

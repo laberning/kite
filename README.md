@@ -5,39 +5,81 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](https://github.com/laberning/kite/blob/main/LICENSE)
 ![Chip: nRF52840](https://img.shields.io/badge/chip-nRF52840-informational)
 
-Kite is radio co-processor firmware for [Home IO Control](https://github.com/laberning/home_io_control).
-It gives an ESP32 running Home IO Control radios it cannot drive itself:
+Kite is the firmware for the second small board that does the 2.4 GHz radio work next to the ESP32 running
+[Home IO Control](https://github.com/laberning/home_io_control). You need it only to control 2.4 GHz
+io-homecontrol devices, the variant VELUX sells outside Europe. No ESP32 radio is known to receive that variant, so
+a board with an nRF52840 chip listens and sends for it, and the ESP32 does everything else. Flash the firmware once
+from a release, wire the board to the ESP32, and the rest happens in Home IO Control.
 
-- the 2.4 GHz io-homecontrol variant (IEEE 802.15.4 O-QPSK with a custom start-of-frame delimiter), on
-  the nRF52840's own radio;
-- the 868 MHz io-homecontrol band (38.4 kb/s GFSK with long wake-up preambles, as `gfsk_raw`), on an
-  SX1262 behind the nRF52840.
+## What you need
 
-The ESP32 and the co-processor talk the Bridle protocol over a UART, or a PC talks it over USB. The host
-decides what to send and when; the firmware turns that into precisely timed radio operations and reports
-what it hears with the time it heard it.
+- An ESP32 board running Home IO Control, set up as the
+  [Home IO Control page for 2.4 GHz](https://github.com/laberning/home_io_control/blob/main/docs/2-4-ghz.md)
+  describes. That page also explains what the variant is and which devices use it, and its
+  [hardware page](https://github.com/laberning/home_io_control/blob/main/docs/hardware-2-4-ghz.md) lists pairs of
+  boards that fit together.
+- One of these boards, with a USB cable:
 
-**Status.** The firmware implements every Bridle command and event of protocol 0.9 for both radios and passes
-the spec's conformance checks on a simulator. The 2.4 GHz conformance checks have been repeated on boards
-under 0.5; the 868 MHz radio's transmit bytes and timing, receive, clear-channel check and false preambles
-were measured under protocol 0.4 and have not been repeated. [Testing](docs/testing.md) says what was run and
-what each result was. Kite has not been validated against a real receiver or a real remote.
-
-## What is here
-
-| Part | Where | What it is |
+| Board | Release image | Tested how |
 |---|---|---|
-| Bridle release | [`src/bridle/`](src/bridle/), [`tests/bridle/`](tests/bridle/), [`BRIDLE_VERSION`](BRIDLE_VERSION) | The generated headers of the Bridle release the firmware implements ([specification](https://github.com/laberning/bridle/blob/bridle-v0.9.0/README.md)); `BRIDLE_VERSION` names the tag, the commit and the hashes |
-| Codec | [`src/core/codec/`](src/core/codec/) | COBS, CRC-16/KERMIT, framing, every message body; passes every spec vector, both ways |
-| Core | [`src/core/`](src/core/) | Command dispatcher, event queue, host links, timers, strobe, idle scan and one state machine per radio; portable C++17 |
-| Chip models and ports | [`src/models/`](src/models/), [`src/ports/`](src/ports/) | What each chip advertises and how long it takes, and the nRF52840 and SX1262 implementations of the hardware interfaces |
-| Simulator | [`sim/`](sim/) | The same core on simulated time and air: `kite-sim`, driven by the spec's conformance runner |
-| Boards | [`platformio.ini`](platformio.ini), [`src/boards/`](src/boards/) | Adafruit ItsyBitsy nRF52840 Express, Seeed XIAO nRF52840, Seeed XIAO nRF52840 with the Wio-SX1262 (the dual-band board), Adafruit Feather nRF52840 Express |
-| Bench tools | [`scripts/`](scripts/) | `bench.py` and `bench868.py` talk to a board over USB; `session_replay.py` replays recorded host sessions into the simulator |
+| Adafruit ItsyBitsy nRF52840 Express | `itsybitsy_nrf52840` | The 2.4 GHz conformance checks run on hardware |
+| Seeed XIAO nRF52840 | `xiao_nrf52840` | The 2.4 GHz conformance checks run on hardware; runs behind an ESP32-C3 with Home IO Control |
+| Adafruit Feather nRF52840 Express | `feather_nrf52840` | Runs real blinds in a user's installation with Home IO Control; the conformance checks have not been run on it |
+| Seeed XIAO nRF52840 with the Wio-SX1262 | `xiao_nrf52840_sx1262` | 2.4 GHz as the XIAO. The extra 868 MHz radio is for testing and development only, not for use |
 
-How the code is organised and which rules keep it portable: [Architecture](docs/architecture.md).
-How to build, flash and wire it: [Development](docs/development.md). How it is tested:
-[Testing](docs/testing.md). Why it is built this way: [Architecture decisions](docs/adr/README.md).
+The release files are named `kite-<version>-<image>.uf2`. [Boards](docs/boards.md) has the pins of each board.
+
+## Get it running
+
+1. Download the `.uf2` file for your board from the [Releases](https://github.com/laberning/kite/releases) page.
+2. Put it on the board: double-tap reset and drag the file onto the drive that appears.
+   [Flashing](docs/flashing.md) has the details, the check that it runs and how to update.
+3. Wire the board to the ESP32 as the
+   [hardware page of Home IO Control](https://github.com/laberning/home_io_control/blob/main/docs/hardware-2-4-ghz.md) shows
+   for your pair of boards, then configure Home IO Control as
+   [its 2.4 GHz page](https://github.com/laberning/home_io_control/blob/main/docs/2-4-ghz.md) describes. The pins
+   of each board are in [Boards](docs/boards.md).
+
+## Status
+
+Kite implements every command and event of Bridle protocol 0.9 for both radios and passes the specification's
+conformance checks on a simulator. The 2.4 GHz checks were run on hardware; the 868 MHz radio's transmit bytes and
+timing, receive, clear-channel check and false preambles were measured under protocol 0.4 and have not been repeated.
+[Testing](docs/testing.md) says what was run and what each result was, and the
+[conformance list](https://github.com/laberning/bridle/blob/main/release/CONFORMANCE.md) of the Bridle release has
+the level of every check per board. What runs with real devices is reported on the
+[Home IO Control page for 2.4 GHz](https://github.com/laberning/home_io_control/blob/main/docs/2-4-ghz.md).
+
+## Where to go next
+
+| I want to | Go to |
+|---|---|
+| Put the firmware on a board or update it | [Flashing](docs/flashing.md) |
+| Wire a board to the ESP32 | [Boards](docs/boards.md) |
+| Build the firmware, run the bench tools, or port it to another chip | [Development](docs/development.md) |
+| Understand how the code is organised | [Architecture](docs/architecture.md) |
+| See what is tested and how | [Testing](docs/testing.md) |
+| Know why it is built this way | [Architecture Decision Records](docs/adr/README.md) |
+| Read the protocol the firmware implements | [Bridle](https://github.com/laberning/bridle) |
+
+## Part of
+
+The three parts of the project that adds 2.4 GHz io-homecontrol to Home Assistant:
+
+- [Home IO Control](https://github.com/laberning/home_io_control): the ESPHome component and the user documentation. Start here.
+- [Kite](https://github.com/laberning/kite): firmware for the radio co-processor, the reference implementation of Bridle.
+- [Bridle](https://github.com/laberning/bridle): the protocol between the ESP32 and the co-processor.
+
+## Getting help
+
+If you use the devices and something does not work, open an issue in
+[Home IO Control](https://github.com/laberning/home_io_control/issues), whichever part causes it. Open an issue here
+only if you build or port the firmware.
+
+## Acknowledgments
+
+[maser228](https://github.com/maser228) runs Kite on a Feather stack with real VELUX blinds. Those field tests are
+the firmware's validation with real devices.
 
 ## License
 

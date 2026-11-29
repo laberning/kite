@@ -33,7 +33,7 @@ in the order they happened on air.
   long as the other task ran: 70 to 140 µs measured with no command in flight. USB and the UART
   keep draining their buffers through the sections' short length (their FIFOs and EasyDMA buffers
   hold milliseconds).
-- **Budget: at most 100 µs per section.** A strobe slot needs about 400 µs of work in a 977 µs
+- **Budget: at most 100 µs per section.** A strobe slot needs about 400 µs of work in a 1000 µs
   period, the RX end timeout carries a 200 µs margin, and timed transmissions are started by the
   timer hardware, so a section this short never makes a slot slip or a frame abort. Measured on the
   ItsyBitsy (development build, 64 MHz): 42 to 46 µs for every command (the dispatcher and the event
