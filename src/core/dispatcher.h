@@ -69,7 +69,7 @@ static constexpr uint32_t REBOOT_DRAIN_MAX_MS = 200;
 ///
 /// **Replies.** A command yields exactly one reply: its own, `ack`, or `error`. The `ack` of `rx_on`,
 /// `rx_scan` and `idle` is queued before the command's effect, so it precedes any event the effect
-/// raises. `soft_reset` and `enter_bootloader` queue their `ack` and then wait in service_reboot()
+/// raises. `soft_reset`, `enter_bootloader` and `enter_loader` queue their `ack` and then wait in service_reboot()
 /// for it, and every reply queued before it, to leave before they reboot (reboot_drain_bound_ms() at most); the
 /// dispatcher takes no further command meanwhile.
 class Dispatcher : public CommandHandler {
@@ -92,7 +92,7 @@ class Dispatcher : public CommandHandler {
   /// any section and applies them in one, so no section grows with the number of TLVs.
   void handle_command(const codec::Message &message) override;
 
-  /// True from the `ack` of a `soft_reset` or `enter_bootloader` until the reboot happens.
+  /// True from the `ack` of a `soft_reset`, `enter_bootloader` or `enter_loader` until the reboot happens.
   [[nodiscard]] bool reboot_pending() const { return reboot_ != Reboot::NONE; }
   /// Performs a pending reboot once the replies have left (@p output_drained: the event queue and every
   /// link's staged bytes are empty and its transmitters have sent what they took) or reboot_drain_bound_ms() of
@@ -121,6 +121,7 @@ class Dispatcher : public CommandHandler {
   void run_(uint8_t type, uint8_t seq, const codec::RxScan &body);
   void run_(uint8_t type, uint8_t seq, const codec::GetStats &body);
   void run_(uint8_t type, uint8_t seq, const codec::EnterBootloader &body);
+  void run_(uint8_t type, uint8_t seq, const codec::EnterLoader &body);
   template<class Other> void run_(uint8_t /*type*/, uint8_t /*seq*/, const Other & /*body*/) {}
 
   /// Queues the `ack` of command @p seq.
@@ -130,6 +131,7 @@ class Dispatcher : public CommandHandler {
     NONE,        ///< None pending.
     SOFT,        ///< `soft_reset`.
     BOOTLOADER,  ///< `enter_bootloader`.
+    LOADER,      ///< `enter_loader`.
   };
   /// Records that @p kind is due once the `ack` has left.
   void request_reboot_(Reboot kind);

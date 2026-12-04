@@ -56,7 +56,8 @@ static constexpr uint16_t STROBE_MIN_GAP_US = 71;
 hal::RadioInfo radio_info();
 
 /// The device capabilities of a Kite build for this chip: `bootloader` and `usb_cdc` (spec §3.2).
-/// Kite has one radio at a time, so never `concurrent_radios`.
+/// Kite has one radio at a time, so never `concurrent_radios`. Not `loader_entry`: a board build has no loader in
+/// front of it, and spec §3.3 gives that cap only to a port that has one (the simulator adds it, see sim_device.cpp).
 static constexpr uint32_t DEVICE_CAPS = bridle::device_caps::BOOTLOADER | bridle::device_caps::USB_CDC;
 
 /// The chip's registered id in `ready` (spec §3.2).

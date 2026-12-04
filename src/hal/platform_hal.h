@@ -44,6 +44,10 @@ class PlatformHal {
   /// Reboots into the bootloader. On hardware this does not return.
   virtual void enter_bootloader() = 0;
 
+  /// Reboots into the loader (spec §3.3): the port keeps the request across the reboot, where the loader reads it
+  /// (the nRF52840: a retained register), and the stored application stays valid. On hardware this does not return.
+  virtual void enter_loader() = 0;
+
   /// Masks the interrupts that call into the core (radio and alarm) and returns the state to
   /// restore. Calls nest: pass each returned token to exit_critical() in reverse order.
   virtual uint32_t enter_critical() = 0;

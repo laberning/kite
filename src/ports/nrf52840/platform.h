@@ -57,6 +57,9 @@ class Nrf52840Platform final : public hal::PlatformHal {
   /// Reboots into the Adafruit UF2 bootloader through the core's `enterUf2Dfu()`, which sets
   /// `GPREGRET` to the bootloader's magic and resets.
   void enter_bootloader() override;
+
+  /// Leaves the loader's request in `GPREGRET2` (models::nrf52840::LOADER_REQUEST_GPREGRET2) and resets.
+  void enter_loader() override;
   uint32_t enter_critical() override;
   void exit_critical(uint32_t token) override;
 

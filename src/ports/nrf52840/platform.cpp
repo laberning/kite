@@ -7,6 +7,7 @@
 #include "ports/nrf52840/platform.h"
 
 #include "models/nrf52840_802154.h"
+#include "models/nrf52840_loader.h"
 
 #include <Arduino.h>
 
@@ -125,6 +126,11 @@ void Nrf52840Platform::on_timer_interrupt() {
 void Nrf52840Platform::soft_reset() { NVIC_SystemReset(); }
 
 void Nrf52840Platform::enter_bootloader() { enterUf2Dfu(); }
+
+void Nrf52840Platform::enter_loader() {
+  NRF_POWER->GPREGRET2 = models::nrf52840::LOADER_REQUEST_GPREGRET2;
+  NVIC_SystemReset();
+}
 
 uint32_t Nrf52840Platform::enter_critical() {
   const uint32_t basepri = __get_BASEPRI();

@@ -169,6 +169,36 @@ struct GetStats {
 /// @brief `enter_bootloader`: decodes only with its fixed magic, so a corrupted command cannot reboot.
 struct EnterBootloader {};
 
+/// @brief `enter_loader`: decodes only with its fixed magic, so a corrupted command cannot reboot (spec §3.3).
+struct EnterLoader {};
+
+/// @brief `fw_begin`: the header of the firmware image about to be sent (spec §3.3, `image_header` in `bridle.ksy`).
+/// Decodes only with the magic `BRIM` and exactly `msg::IMAGE_HEADER_BYTES`; the values (header version, length,
+/// board) are the loader's to judge.
+struct FwBegin {
+  /// Bytes of @ref sha256.
+  static constexpr size_t SHA256_BYTES = 32;
+  /// Bytes of @ref board and of @ref fw_version: ASCII padded with 0, a name of 32 bytes has no ending 0.
+  static constexpr size_t FIELD_BYTES = 32;
+  /// Bytes of the reserved field where a signature could go (Bridle ADR 0019): sent as 0, ignored.
+  static constexpr size_t SIGNATURE_BYTES = 64;
+
+  uint8_t header_version{0};           ///< The version of the header layout; 1.
+  uint8_t app_proto_major{0};          ///< The `proto_major` the application in the image reports.
+  uint8_t app_proto_minor{0};          ///< The `proto_minor` the application in the image reports.
+  uint32_t body_bytes{0};              ///< Length of the application that follows the header.
+  const uint8_t *sha256{nullptr};      ///< SHA-256 of the application, SHA256_BYTES bytes.
+  const uint8_t *board{nullptr};       ///< The board the image is for, FIELD_BYTES bytes, padded with 0.
+  const uint8_t *fw_version{nullptr};  ///< The image's firmware version, FIELD_BYTES bytes, padded with 0.
+};
+
+/// @brief `fw_data`: one chunk of the application at an offset (spec §3.3).
+struct FwData {
+  uint32_t offset{0};            ///< Where the chunk starts in the application.
+  const uint8_t *data{nullptr};  ///< The chunk.
+  size_t data_len{0};            ///< Bytes at @ref data; the layout allows 0, the loader 1 to `FW_DATA_MAX_BYTES`.
+};
+
 // === Co-processor -> host ===
 
 // Every reply's first field is `cmd_seq`: the `seq` of the command it answers (0 for the boot `ready` and for
@@ -182,13 +212,18 @@ struct Ack {
 
 /// @brief `ready`: who the co-processor is and what it has. Sent unsolicited after every boot and
 /// in reply to `hello`.
+///
+/// A loader's `ready` (spec §3.3) has `proto_major` `msg::LOADER_PROTO_MAJOR` and no `mcu` and no `caps`: both stay 0
+/// here, and the body holds the info TLVs right after `proto_minor`.
 struct Ready {
   uint8_t cmd_seq{0};      ///< The command answered, 0 when unsolicited.
-  uint8_t proto_major{0};  ///< Bridle version the firmware speaks.
-  uint8_t proto_minor{0};  ///< Bridle version the firmware speaks.
-  uint16_t mcu{0};         ///< `msg::Chip` of the MCU that runs the firmware.
-  uint32_t caps{0};        ///< `msg::device_caps` bits.
+  uint8_t proto_major{0};  ///< Bridle version the firmware speaks; `msg::LOADER_PROTO_MAJOR` for a loader.
+  uint8_t proto_minor{0};  ///< Bridle version the firmware speaks; a loader's revision of the loader protocol.
+  uint16_t mcu{0};         ///< `msg::Chip` of the MCU that runs the firmware; absent (0) in a loader's `ready`.
+  uint32_t caps{0};        ///< `msg::device_caps` bits; absent (0) in a loader's `ready`.
   TlvList info;            ///< Ids from `msg::InfoId`; `RADIO` values decode as RadioDescriptor.
+  /// True for the `ready` of a loader.
+  [[nodiscard]] bool from_loader() const { return proto_major == msg::LOADER_PROTO_MAJOR; }
 };
 
 /// @brief `params_ack`: the settings of a `set_params` as applied, e.g. a clamped TX power or a
@@ -252,6 +287,9 @@ struct Error {
   uint8_t cmd_seq{0};  ///< The command answered.
   uint8_t code{0};     ///< `msg::ErrorCode`.
   uint16_t detail{0};  ///< Per code (spec §3.2), e.g. the TLV id or the measured level.
+  /// Present with `msg::ErrorCode::OUT_OF_ORDER` only: the offset in the application at which the loader expects
+  /// the next `fw_data`. Other codes carry 0 here and do not send it.
+  uint32_t expected_offset{0};
 };
 
 /// @brief `log`: debug text. Diagnostic only; the host never acts on its content.
@@ -288,6 +326,12 @@ bool decode(const uint8_t *body, size_t len, GetStats &out);
 bool encode(const GetStats &in, ByteWriter &w);
 bool decode(const uint8_t *body, size_t len, EnterBootloader &out);
 bool encode(const EnterBootloader &in, ByteWriter &w);
+bool decode(const uint8_t *body, size_t len, EnterLoader &out);
+bool encode(const EnterLoader &in, ByteWriter &w);
+bool decode(const uint8_t *body, size_t len, FwBegin &out);
+bool encode(const FwBegin &in, ByteWriter &w);
+bool decode(const uint8_t *body, size_t len, FwData &out);
+bool encode(const FwData &in, ByteWriter &w);
 bool decode(const uint8_t *body, size_t len, Ready &out);
 bool encode(const Ready &in, ByteWriter &w);
 bool decode(const uint8_t *body, size_t len, Ack &out);
@@ -324,6 +368,8 @@ template<class F> bool visit_body(uint8_t msg_type, const uint8_t *body, size_t 
   switch (static_cast<msg::MsgType>(msg_type)) {
     case msg::MsgType::HELLO:
     case msg::MsgType::SOFT_RESET:
+    case msg::MsgType::FW_END:
+    case msg::MsgType::LOADER_EXIT:
       return with(EmptyBody{});
     case msg::MsgType::IDLE:
     case msg::MsgType::GET_RSSI:
@@ -340,6 +386,12 @@ template<class F> bool visit_body(uint8_t msg_type, const uint8_t *body, size_t 
       return with(GetStats{});
     case msg::MsgType::ENTER_BOOTLOADER:
       return with(EnterBootloader{});
+    case msg::MsgType::ENTER_LOADER:
+      return with(EnterLoader{});
+    case msg::MsgType::FW_BEGIN:
+      return with(FwBegin{});
+    case msg::MsgType::FW_DATA:
+      return with(FwData{});
     case msg::MsgType::READY:
       return with(Ready{});
     case msg::MsgType::PARAMS_ACK:

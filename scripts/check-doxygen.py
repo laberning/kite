@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ROOTS = ("src", "sim", "tests")
+ROOTS = ("src", "sim", "tests", "loader")
 # The generated Bridle headers (scripts/bridle-update.sh) are not Kite's to document: they carry their own
 # comments and no Doxygen file header.
 GENERATED_DIRS = ("src/bridle", "tests/bridle")

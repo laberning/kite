@@ -136,6 +136,7 @@ class FakePlatform : public hal::PlatformHal {
   bridle::ResetCause reset_cause() override { return reset_cause_; }
   void soft_reset() override { soft_resets_++; }
   void enter_bootloader() override { bootloader_entries_++; }
+  void enter_loader() override { loader_entries_++; }
   uint32_t enter_critical() override {
     if (critical_depth_ == 0)
       outermost_sections_++;
@@ -171,6 +172,7 @@ class FakePlatform : public hal::PlatformHal {
   bridle::ResetCause reset_cause_{bridle::ResetCause::POWER_ON};  ///< What reset_cause() reports.
   int soft_resets_{0};                                            ///< soft_reset() calls.
   int bootloader_entries_{0};                                     ///< enter_bootloader() calls.
+  int loader_entries_{0};                                         ///< enter_loader() calls.
   uint32_t critical_depth_{0};                                    ///< Current nesting of critical sections.
   uint32_t max_critical_depth_{0};                                ///< Deepest nesting seen.
   uint32_t outermost_sections_{0};  ///< How many times a section was entered from outside any.

@@ -21,6 +21,7 @@ Q6 PASS
 Q7 PASS
 Q8 PASS
 C10 PASS
+C11 PASS
 Q9 PASS
 Q10 PASS
 F1 PASS
@@ -33,6 +34,10 @@ F7 PASS
 F8 PASS
 F9 PASS
 F10 PASS
+L1 PASS
+L2 PASS
+L3 PASS
+L4 PASS
 scenario boot_handshake PASS
 scenario ordering_around_tx PASS
 scenario retune_deferred_during_frame PASS
@@ -73,3 +78,12 @@ scenario forced_rx_on_replaces_a_waiting_retune PASS
 scenario gfsk_forced_rx_on_to_the_current_frequency_keeps_the_preamble PASS
 scenario gfsk_forced_rx_on_to_the_current_frequency_cancels_a_waiting_retune PASS
 scenario gfsk_forced_rx_on_replaces_a_waiting_retune PASS
+scenario enter_loader_and_leave_it PASS
+scenario a_loader_answers_only_the_update_messages PASS
+scenario an_update_replaces_the_application PASS
+scenario a_repeated_chunk_is_acked_again PASS
+scenario a_chunk_out_of_order_is_refused PASS
+scenario a_wrong_board_is_refused PASS
+scenario a_bad_header_is_refused PASS
+scenario a_bad_hash_leaves_no_application PASS
+scenario an_interrupted_update_is_started_again PASS

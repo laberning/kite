@@ -44,7 +44,7 @@ clean-tools:
 # === QA targets ===============================================================
 # The generated Bridle headers (src/bridle, tests/bridle) are not Kite's formatting: Home IO Control formats the same
 # files differently, so they are left as generated.
-CPP_FILES = $(shell find src tests sim -type f \( -name '*.cpp' -o -name '*.h' \) -not -path 'src/bridle/*' -not -path 'tests/bridle/*' 2>/dev/null)
+CPP_FILES = $(shell find src tests sim loader -type f \( -name '*.cpp' -o -name '*.h' \) -not -path 'src/bridle/*' -not -path 'tests/bridle/*' 2>/dev/null)
 
 # clang-format on .h/.cpp only: it silently corrupts Python.
 format:
@@ -72,6 +72,7 @@ script-test: tools
 	@python3 scripts/upload_test.py
 	@python3 scripts/makefile_test.py
 	@python3 scripts/release_files_test.py
+	@python3 scripts/handover_uf2_test.py
 	@$(PY) scripts/bench_test.py
 	@$(PY) scripts/bench868_test.py
 	@$(PY) scripts/rssi_reply_test.py
@@ -99,7 +100,10 @@ SIM_SRCS := $(filter-out sim/main.cpp,$(shell find sim -name '*.cpp' 2>/dev/null
 # The SX1262 port is chip logic over hal::SpiBus, so it builds and is tested on the host; only the bus
 # it runs over (src/ports/nrf52840/spim_bus) is register code.
 SX1262_PORT_SRCS := $(shell find src/ports/sx1262 -name '*.cpp' 2>/dev/null)
-TEST_SRCS := $(sort $(shell find tests/unit tests/sim -name '*_test.cpp' 2>/dev/null))
+# The loader's portable logic (loader/: everything but the nRF52840 code) is plain C++ over a Flash and a link, so it
+# builds into the host tests and the simulator with the core; the files that name the chip are firmware only.
+LOADER_SRCS := loader/loader.cpp loader/loader_core.cpp loader/sha256.cpp loader/state_record.cpp
+TEST_SRCS := $(sort $(shell find tests/unit tests/sim tests/loader -name '*_test.cpp' 2>/dev/null))
 INCLUDES := -Isrc -Isrc/bridle -I. -Itests -Itests/bridle
 
 HOST_VARIANT ?= default
@@ -110,7 +114,7 @@ HOST_EXTRA_FLAGS ?=
 # -Werror: every host warning fails the build, as in Home IO Control; CI's runner is pinned.
 HOST_CXXFLAGS := -std=c++17 -Wall -Wextra -Wpedantic -Werror $(INCLUDES) $(HOST_EXTRA_FLAGS)
 
-HOST_SRCS := $(CORE_SRCS) $(MODEL_SRCS) $(SX1262_PORT_SRCS) $(SIM_SRCS) $(TEST_SRCS)
+HOST_SRCS := $(CORE_SRCS) $(MODEL_SRCS) $(SX1262_PORT_SRCS) $(LOADER_SRCS) $(SIM_SRCS) $(TEST_SRCS)
 HOST_OBJS := $(patsubst %.cpp,$(HOST_OBJ_DIR)/%.o,$(HOST_SRCS))
 HOST_DEPS := $(HOST_OBJS:.o=.d)
 HOST_TEST_BIN := $(HOST_BUILD_DIR)/test_kite
@@ -158,7 +162,7 @@ clean-sim:
 SIM_BUILD_DIR := build/sim
 SIM_BIN := $(SIM_BUILD_DIR)/kite-sim
 SIM_TRACE := $(SIM_BUILD_DIR)/conformance.trace
-SIM_ALL_SRCS := $(CORE_SRCS) $(MODEL_SRCS) $(SIM_SRCS) sim/main.cpp
+SIM_ALL_SRCS := $(CORE_SRCS) $(MODEL_SRCS) $(LOADER_SRCS) $(SIM_SRCS) sim/main.cpp
 SIM_OBJS := $(patsubst %.cpp,$(SIM_BUILD_DIR)/obj/%.o,$(SIM_ALL_SRCS))
 SIM_OPT ?= -O2
 SIM_CXXFLAGS := -std=c++17 $(SIM_OPT) -Wall -Wextra -Wpedantic -Werror $(INCLUDES) -DKITE_LOG_LEVEL=4 $(SIM_EXTRA_FLAGS)
@@ -294,6 +298,19 @@ endif
 release-files: build-all
 	python3 scripts/release_files.py --out build/release $(if $(RELEASE_TAG),--expect-tag $(RELEASE_TAG)) $(BOARDS)
 
+# Feasibility scaffolding of the update loader (platformio.ini [handover]): the minimal loader and an unchanged Kite linked behind
+# it, merged into one .uf2 under build/handover/. The application builds first: it installs the Adafruit core package whose
+# headers the loader takes. Flash the result by hand to a board in its bootloader (the XIAO with the Wio-SX1262).
+HANDOVER_LOADER_ENV := xiao_nrf52840_loader_handover
+HANDOVER_APP_ENV := xiao_nrf52840_sx1262_handover
+HANDOVER_UF2 := build/handover/kite-handover-xiao_nrf52840_sx1262.uf2
+PIO_PACKAGES ?= $(or $(PLATFORMIO_CORE_DIR),$(HOME)/.platformio)/packages
+handover-uf2:
+	scripts/pio.sh run -e $(HANDOVER_APP_ENV)
+	scripts/pio.sh run -e $(HANDOVER_LOADER_ENV)
+	python3 scripts/handover_uf2.py --uf2conv $(PIO_PACKAGES)/framework-arduinoadafruitnrf52/tools/uf2conv/uf2conv.py \
+	  --out $(HANDOVER_UF2) .pio/build/$(HANDOVER_LOADER_ENV)/firmware.hex .pio/build/$(HANDOVER_APP_ENV)/firmware.hex
+
 # The .uf2 for the board's bootloader: double-tap reset, then drag it onto the drive that appears.
 # Needs no serial port, so it is the way to flash from WSL2. UF2_DRIVE (a mounted bootloader drive,
 # e.g. /mnt/e after `sudo mount -t drvfs E: /mnt/e`) copies it there too.
@@ -315,5 +332,5 @@ check: lint test build-all conformance-sim session-replay
 test-unit: unit-test
 
 .PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
-	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 logs lint \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 handover-uf2 logs lint \
 	test check test-unit

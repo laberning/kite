@@ -30,8 +30,9 @@ class DispatcherTest : public ::testing::Test {
   EventQueue queue{stats};
   FakePlatform platform;
   FakeCore core;
-  DeviceInfo info{"0.0.0-test", "test-board", ::bridle::Chip::NRF52840,
-                  ::bridle::device_caps::BOOTLOADER | ::bridle::device_caps::USB_CDC};
+  DeviceInfo info{
+      "0.0.0-test", "test-board", ::bridle::Chip::NRF52840,
+      ::bridle::device_caps::BOOTLOADER | ::bridle::device_caps::USB_CDC | ::bridle::device_caps::LOADER_ENTRY};
   Dispatcher dispatcher{info, queue, stats, core, platform};
   uint8_t next_seq{1};
 
@@ -200,6 +201,57 @@ TEST_F(DispatcherTest, EnterBootloaderWithoutTheCapabilityIsUnsupported) {
   ASSERT_TRUE(queue.pop(e));
   EXPECT_EQ(e.msg_type, static_cast<uint8_t>(MsgType::ERROR));
   EXPECT_EQ(platform.bootloader_entries_, 0);
+}
+
+// === enter_loader and the loader's messages (check C11) ===
+
+constexpr uint8_t ENTER_LOADER_MAGIC[] = {0x4C, 0x44, 0x52, 0x31};
+
+TEST_F(DispatcherTest, C11_WrongLoaderMagicIsMalformedAndDoesNotReboot) {
+  expect_error(send_raw(static_cast<uint8_t>(MsgType::ENTER_LOADER), {0x4C, 0x44, 0x52, 0x30}), ErrorCode::MALFORMED, 0,
+               "wrong magic");
+  dispatcher.service_reboot(true, 0);
+  EXPECT_FALSE(dispatcher.reboot_pending());
+  EXPECT_EQ(platform.loader_entries_, 0);
+  EXPECT_EQ(platform.soft_resets_, 0);
+}
+
+TEST_F(DispatcherTest, EnterLoaderWithTheRightMagicAcksFirstAndThenRebootsIntoTheLoader) {
+  expect_ack(send_raw(static_cast<uint8_t>(MsgType::ENTER_LOADER),
+                      {std::begin(ENTER_LOADER_MAGIC), std::end(ENTER_LOADER_MAGIC)}),
+             "enter_loader");
+  EXPECT_TRUE(dispatcher.reboot_pending());
+  EXPECT_EQ(platform.loader_entries_, 0) << "the ack has not left yet";
+  dispatcher.service_reboot(false, 0);
+  EXPECT_EQ(platform.loader_entries_, 0) << "still waiting for the ack to leave";
+  dispatcher.service_reboot(true, 0);
+  EXPECT_EQ(platform.loader_entries_, 1);
+  EXPECT_EQ(platform.soft_resets_, 0);
+  EXPECT_EQ(platform.bootloader_entries_, 0) << "the loader is not the bootloader";
+  EXPECT_FALSE(dispatcher.reboot_pending());
+}
+
+TEST_F(DispatcherTest, NoCommandIsTakenAfterEnterLoaderWasAcked) {
+  expect_ack(send_raw(static_cast<uint8_t>(MsgType::ENTER_LOADER),
+                      {std::begin(ENTER_LOADER_MAGIC), std::end(ENTER_LOADER_MAGIC)}),
+             "enter_loader");
+  EXPECT_TRUE(send_raw(static_cast<uint8_t>(MsgType::HELLO), {}).empty());
+}
+
+TEST_F(DispatcherTest, C11_EnterLoaderWithoutTheCapabilityIsUnsupportedNamingItsBit) {
+  DeviceInfo no_loader = info;
+  no_loader.caps = ::bridle::device_caps::BOOTLOADER | ::bridle::device_caps::USB_CDC;
+  Dispatcher plain(no_loader, queue, stats, core, platform);
+  const std::vector<uint8_t> magic(std::begin(ENTER_LOADER_MAGIC), std::end(ENTER_LOADER_MAGIC));
+  const auto replies = send_raw_to(plain, static_cast<uint8_t>(MsgType::ENTER_LOADER), magic);
+  expect_error(replies, ErrorCode::UNSUPPORTED, 3, "enter_loader without the cap");  // bit 3 is loader_entry
+  plain.service_reboot(true, 0);
+  EXPECT_EQ(platform.loader_entries_, 0);
+}
+
+TEST_F(DispatcherTest, C11_TheUpdateMessagesAreUnknownTypeInTheApplication) {
+  for (const MsgType type : {MsgType::FW_BEGIN, MsgType::FW_DATA, MsgType::FW_END, MsgType::LOADER_EXIT})
+    expect_error(send_raw(static_cast<uint8_t>(type), {}), ErrorCode::UNKNOWN_TYPE, 0, "an update message");
 }
 
 TEST_F(DispatcherTest, C9_RxOnUnconfiguredIsNotConfigured) {
@@ -921,6 +973,12 @@ ReadyView parse_ready(const std::vector<uint8_t> &body) {
       case ::bridle::InfoId::RESET_CAUSE:
         v.cause = tlv.value[0];
         break;
+      case ::bridle::InfoId::APP_FW_VERSION:  // the loader's own info: an application never sends them
+      case ::bridle::InfoId::APP_PROTO:
+      case ::bridle::InfoId::APP_VALID:
+      case ::bridle::InfoId::MAX_REPLY_MS:
+        ADD_FAILURE() << "an application's ready carries a loader info TLV 0x" << std::hex << int(tlv.id);
+        break;
     }
   }
   return v;
@@ -1023,6 +1081,10 @@ TEST_F(DispatcherTest, AFrameMergedWithTheNextByALostDelimiterIsNeverExecuted) {
     for (const ::bridle::Vector &second : ::bridle::VECTORS) {
       if (!first.valid || !second.valid || first.direction != ::bridle::VectorDirection::HOST_TO_COPROC ||
           second.direction != ::bridle::VectorDirection::HOST_TO_COPROC)
+        continue;
+      // The merged frame holds both messages and the zero between them; past MAX_DECODED the deframer drops it (the
+      // large `fw_begin` and `fw_data` vectors make such pairs), which is the other way a merge is never executed.
+      if (first.decoded_len + 1 + second.decoded_len > codec::MAX_DECODED)
         continue;
       codec::Deframer d;
       codec::Deframer::Result result = codec::Deframer::Result::NONE;

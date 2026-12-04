@@ -85,17 +85,20 @@ INSTANTIATE_TEST_SUITE_P(SpecVectors, InvalidVector, ::testing::ValuesIn(vectors
 
 TEST(SpecVectors, CoverEveryMessageType) {
   // Every message type of the .ksy has a vector, so the round trip above reaches every body codec.
-  for (const auto type : {spec::MsgType::HELLO,      spec::MsgType::SET_PARAMS,
-                          spec::MsgType::RX_ON,      spec::MsgType::RX_SCAN,
-                          spec::MsgType::IDLE,       spec::MsgType::TX,
-                          spec::MsgType::GET_RSSI,   spec::MsgType::GET_STATS,
-                          spec::MsgType::SOFT_RESET, spec::MsgType::ENTER_BOOTLOADER,
-                          spec::MsgType::READY,      spec::MsgType::PARAMS_ACK,
-                          spec::MsgType::ACK,        spec::MsgType::RX_START,
-                          spec::MsgType::RX_FRAME,   spec::MsgType::RX_ABORT,
-                          spec::MsgType::TX_DONE,    spec::MsgType::RSSI,
-                          spec::MsgType::STATS,      spec::MsgType::ERROR,
-                          spec::MsgType::LOG,        spec::MsgType::RX_OVERFLOW}) {
+  for (const auto type : {spec::MsgType::HELLO,        spec::MsgType::SET_PARAMS,
+                          spec::MsgType::RX_ON,        spec::MsgType::RX_SCAN,
+                          spec::MsgType::IDLE,         spec::MsgType::TX,
+                          spec::MsgType::GET_RSSI,     spec::MsgType::GET_STATS,
+                          spec::MsgType::SOFT_RESET,   spec::MsgType::ENTER_BOOTLOADER,
+                          spec::MsgType::READY,        spec::MsgType::PARAMS_ACK,
+                          spec::MsgType::ACK,          spec::MsgType::RX_START,
+                          spec::MsgType::RX_FRAME,     spec::MsgType::RX_ABORT,
+                          spec::MsgType::TX_DONE,      spec::MsgType::RSSI,
+                          spec::MsgType::STATS,        spec::MsgType::ERROR,
+                          spec::MsgType::LOG,          spec::MsgType::RX_OVERFLOW,
+                          spec::MsgType::ENTER_LOADER, spec::MsgType::FW_BEGIN,
+                          spec::MsgType::FW_DATA,      spec::MsgType::FW_END,
+                          spec::MsgType::LOADER_EXIT}) {
     bool found = false;
     for (const spec::Vector *v : vectors(true))
       found |= v->msg_type == static_cast<uint8_t>(type);

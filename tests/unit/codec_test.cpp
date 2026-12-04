@@ -175,4 +175,117 @@ TEST(Bodies, RadioDescriptorRoundTrip) {
   EXPECT_FALSE(decode(buf, w.size() - 1, back));
 }
 
+// === The loader's messages (spec §3.3) ===
+
+TEST(LoaderBodies, EnterLoaderDecodesOnlyWithItsMagic) {
+  const uint8_t magic[] = {0x4C, 0x44, 0x52, 0x31};  // "LDR1"
+  EnterLoader out;
+  EXPECT_TRUE(decode(magic, sizeof(magic), out));
+  const uint8_t wrong[] = {0x4C, 0x44, 0x52, 0x32};
+  EXPECT_FALSE(decode(wrong, sizeof(wrong), out));
+  EXPECT_FALSE(decode(magic, sizeof(magic) - 1, out));
+  const uint8_t bootloader_magic[] = {0xAD, 0x10, 0x07, 0xB0};  // the other command's magic is not this one's
+  EXPECT_FALSE(decode(bootloader_magic, sizeof(bootloader_magic), out));
+  uint8_t buf[8];
+  ByteWriter w(buf, sizeof(buf));
+  ASSERT_TRUE(encode(out, w));
+  EXPECT_EQ(std::vector<uint8_t>(buf, buf + w.size()), std::vector<uint8_t>(magic, magic + 4));
+}
+
+TEST(LoaderBodies, FwBeginRoundTripsAndRefusesAWrongMagicOrLength) {
+  std::vector<uint8_t> hash(FwBegin::SHA256_BYTES, 0x5A);
+  std::vector<uint8_t> board(FwBegin::FIELD_BYTES, 0);
+  std::vector<uint8_t> version(FwBegin::FIELD_BYTES, 0);
+  board[0] = 'b';
+  version[0] = 'v';
+  FwBegin begin;
+  begin.header_version = 1;
+  begin.app_proto_major = 0;
+  begin.app_proto_minor = 11;
+  begin.body_bytes = 123456;
+  begin.sha256 = hash.data();
+  begin.board = board.data();
+  begin.fw_version = version.data();
+  uint8_t buf[msg::IMAGE_HEADER_BYTES];
+  ByteWriter w(buf, sizeof(buf));
+  ASSERT_TRUE(encode(begin, w));
+  EXPECT_EQ(w.size(), msg::IMAGE_HEADER_BYTES);
+  EXPECT_EQ(std::vector<uint8_t>(buf, buf + 4), (std::vector<uint8_t>{0x42, 0x52, 0x49, 0x4D})) << "BRIM";
+  FwBegin back;
+  ASSERT_TRUE(decode(buf, sizeof(buf), back));
+  EXPECT_EQ(back.body_bytes, 123456u);
+  EXPECT_EQ(back.app_proto_minor, 11);
+  EXPECT_EQ(back.board[0], 'b');
+  EXPECT_EQ(back.sha256[31], 0x5A);
+  EXPECT_FALSE(decode(buf, sizeof(buf) - 1, back));
+  uint8_t longer[msg::IMAGE_HEADER_BYTES + 1] = {};
+  std::copy(buf, buf + sizeof(buf), longer);
+  EXPECT_FALSE(decode(longer, sizeof(longer), back));
+  buf[3] ^= 0xFF;
+  EXPECT_FALSE(decode(buf, sizeof(buf), back));
+}
+
+TEST(LoaderBodies, FwDataTakesTheRestOfTheBodyAsData) {
+  const uint8_t body[] = {0x10, 0x00, 0x00, 0x00, 0xDE, 0xAD};
+  FwData out;
+  ASSERT_TRUE(decode(body, sizeof(body), out));
+  EXPECT_EQ(out.offset, 16u);
+  EXPECT_EQ(out.data_len, 2u);
+  EXPECT_EQ(out.data[1], 0xAD);
+  ASSERT_TRUE(decode(body, 4, out)) << "the layout allows no data; the loader refuses it as a value";
+  EXPECT_EQ(out.data_len, 0u);
+  EXPECT_FALSE(decode(body, 3, out));
+}
+
+TEST(LoaderBodies, ALoadersReadyHasNoMcuAndNoCaps) {
+  const uint8_t body[] = {0x00, 0xFF, 0x01, 0x08, 0x01, 0x00};  // cmd_seq, loader marker, revision 1, app_valid 0
+  Ready ready;
+  ASSERT_TRUE(decode(body, sizeof(body), ready));
+  EXPECT_TRUE(ready.from_loader());
+  EXPECT_EQ(ready.mcu, 0);
+  EXPECT_EQ(ready.caps, 0u);
+  EXPECT_TRUE(ready.info.valid());
+  uint8_t buf[16];
+  ByteWriter w(buf, sizeof(buf));
+  ASSERT_TRUE(encode(ready, w));
+  EXPECT_EQ(std::vector<uint8_t>(buf, buf + w.size()), std::vector<uint8_t>(body, body + sizeof(body)));
+}
+
+TEST(LoaderBodies, AnApplicationsReadyStillHasThem) {
+  const uint8_t body[] = {0x00, 0x00, 0x0B, 0x01, 0x00, 0x09, 0x00, 0x00, 0x00};  // proto 0.11, mcu 1, caps 9
+  Ready ready;
+  ASSERT_TRUE(decode(body, sizeof(body), ready));
+  EXPECT_FALSE(ready.from_loader());
+  EXPECT_EQ(ready.mcu, 1);
+  EXPECT_EQ(ready.caps, 9u);
+}
+
+TEST(LoaderBodies, OutOfOrderCarriesTheOffsetExpectedAndNoOtherErrorDoes) {
+  Error e;
+  e.cmd_seq = 7;
+  e.code = static_cast<uint8_t>(msg::ErrorCode::OUT_OF_ORDER);
+  e.expected_offset = 0x01020304;
+  uint8_t buf[16];
+  ByteWriter w(buf, sizeof(buf));
+  ASSERT_TRUE(encode(e, w));
+  EXPECT_EQ(w.size(), 8u);
+  Error back;
+  ASSERT_TRUE(decode(buf, w.size(), back));
+  EXPECT_EQ(back.expected_offset, 0x01020304u);
+  EXPECT_FALSE(decode(buf, w.size() - 1, back)) << "an out_of_order error without the offset is short";
+  e.code = static_cast<uint8_t>(msg::ErrorCode::NO_APP);
+  ByteWriter w2(buf, sizeof(buf));
+  ASSERT_TRUE(encode(e, w2));
+  EXPECT_EQ(w2.size(), 4u) << "another code sends no offset";
+  EXPECT_FALSE(decode(buf, 8, back)) << "and a body with one is too long";
+}
+
+TEST(LoaderBodies, VisitBodyKnowsTheNewCommands) {
+  const uint8_t type_end = static_cast<uint8_t>(msg::MsgType::FW_END);
+  EXPECT_TRUE(visit_body(type_end, nullptr, 0, [](const auto &) {}));
+  EXPECT_FALSE(visit_body(type_end, reinterpret_cast<const uint8_t *>(""), 1, [](const auto &) {}));
+  const uint8_t magic[] = {0x4C, 0x44, 0x52, 0x31};
+  EXPECT_TRUE(visit_body(static_cast<uint8_t>(msg::MsgType::ENTER_LOADER), magic, sizeof(magic), [](const auto &) {}));
+}
+
 }  // namespace

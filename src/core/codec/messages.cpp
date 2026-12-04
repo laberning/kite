@@ -10,6 +10,12 @@ namespace kite::codec {
 /// The fixed magic of `enter_bootloader` (`.ksy` `contents: [0xad, 0x10, 0x07, 0xb0]`), read as a
 /// little-endian u32.
 static constexpr uint32_t BOOTLOADER_MAGIC = 0xB00710AD;
+/// The fixed magic of `enter_loader` (`.ksy` `contents: [0x4c, 0x44, 0x52, 0x31]`, "LDR1"), read as a little-endian
+/// u32.
+static constexpr uint32_t LOADER_MAGIC = 0x3152444C;
+/// The fixed magic of a firmware image header (`.ksy` `contents: [0x42, 0x52, 0x49, 0x4d]`, "BRIM"), read as a
+/// little-endian u32.
+static constexpr uint32_t IMAGE_MAGIC = 0x4D495242;
 /// Size of one element of the u32 arrays kept as views (rx_scan frequencies, stats counters).
 static constexpr size_t U32_SIZE = 4;
 
@@ -237,6 +243,56 @@ bool encode(const EnterBootloader & /*in*/, ByteWriter &w) {
   return w.ok();
 }
 
+bool decode(const uint8_t *body, size_t len, EnterLoader & /*out*/) {
+  ByteReader r(body, len);
+  return r.u32() == LOADER_MAGIC && r.done();
+}
+bool encode(const EnterLoader & /*in*/, ByteWriter &w) {
+  w.u32(LOADER_MAGIC);
+  return w.ok();
+}
+
+bool decode(const uint8_t *body, size_t len, FwBegin &out) {
+  ByteReader r(body, len);
+  const bool magic = r.u32() == IMAGE_MAGIC;
+  out.header_version = r.u8();
+  out.app_proto_major = r.u8();
+  out.app_proto_minor = r.u8();
+  out.body_bytes = r.u32();
+  out.sha256 = r.bytes(FwBegin::SHA256_BYTES);
+  out.board = r.bytes(FwBegin::FIELD_BYTES);
+  out.fw_version = r.bytes(FwBegin::FIELD_BYTES);
+  r.bytes(FwBegin::SIGNATURE_BYTES);  // reserved for a signature: ignored
+  return magic && r.done();
+}
+bool encode(const FwBegin &in, ByteWriter &w) {
+  w.u32(IMAGE_MAGIC);
+  w.u8(in.header_version);
+  w.u8(in.app_proto_major);
+  w.u8(in.app_proto_minor);
+  w.u32(in.body_bytes);
+  w.bytes(in.sha256, FwBegin::SHA256_BYTES);
+  w.bytes(in.board, FwBegin::FIELD_BYTES);
+  w.bytes(in.fw_version, FwBegin::FIELD_BYTES);
+  for (size_t i = 0; i < FwBegin::SIGNATURE_BYTES; i++)
+    w.u8(0);
+  return w.ok();
+}
+
+bool decode(const uint8_t *body, size_t len, FwData &out) {
+  ByteReader r(body, len);
+  out.offset = r.u32();
+  // The data fills the rest of the body (`.ksy` `size-eos`).
+  out.data_len = r.remaining();
+  out.data = r.bytes(out.data_len);
+  return r.done();
+}
+bool encode(const FwData &in, ByteWriter &w) {
+  w.u32(in.offset);
+  w.bytes(in.data, in.data_len);
+  return w.ok();
+}
+
 // === Co-processor -> host ===
 
 bool decode(const uint8_t *body, size_t len, Ready &out) {
@@ -244,16 +300,21 @@ bool decode(const uint8_t *body, size_t len, Ready &out) {
   out.cmd_seq = r.u8();
   out.proto_major = r.u8();
   out.proto_minor = r.u8();
-  out.mcu = r.u16();
-  out.caps = r.u32();
+  // A loader's `ready` has no `mcu` and no `caps` (spec §3.3).
+  if (!out.from_loader()) {
+    out.mcu = r.u16();
+    out.caps = r.u32();
+  }
   return read_tlvs(r, out.info);
 }
 bool encode(const Ready &in, ByteWriter &w) {
   w.u8(in.cmd_seq);
   w.u8(in.proto_major);
   w.u8(in.proto_minor);
-  w.u16(in.mcu);
-  w.u32(in.caps);
+  if (!in.from_loader()) {
+    w.u16(in.mcu);
+    w.u32(in.caps);
+  }
   write_tlvs(in.info, w);
   return w.ok();
 }
@@ -374,12 +435,16 @@ bool decode(const uint8_t *body, size_t len, Error &out) {
   out.cmd_seq = r.u8();
   out.code = r.u8();
   out.detail = r.u16();
+  if (out.code == static_cast<uint8_t>(msg::ErrorCode::OUT_OF_ORDER))
+    out.expected_offset = r.u32();
   return r.done();
 }
 bool encode(const Error &in, ByteWriter &w) {
   w.u8(in.cmd_seq);
   w.u8(in.code);
   w.u16(in.detail);
+  if (in.code == static_cast<uint8_t>(msg::ErrorCode::OUT_OF_ORDER))
+    w.u32(in.expected_offset);
   return w.ok();
 }
 

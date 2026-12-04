@@ -9,6 +9,7 @@ and the coverage report runs in `make check`.
 | Unit tests | [`tests/unit/`](../tests/unit/), one file per core, model or port module | The module's rules, one test per rule, against fakes ([`tests/support/fake_hal.h`](../tests/support/fake_hal.h), the scripted SPI bus [`scripted_spi.h`](../tests/support/scripted_spi.h)); the shared io 868 setup is in [`io868.h`](../tests/support/io868.h) |
 | Fault injection | [`tests/unit/sx1262_port_test.cpp`](../tests/unit/sx1262_port_test.cpp) | The SX1262 port on a bus whose BUSY sticks at the n-th transfer, for every n of the start-up, a receive, a received frame, a transmission and a clear-channel check: exactly one fault, no transfer inside a critical section, and an inert port afterwards |
 | Radio diagram | [`tests/unit/radio_test.cpp`](../tests/unit/radio_test.cpp) | One table with a row for every arrow of the radio state diagram of spec §9, so code and spec cannot drift apart unseen |
+| Loader tests | [`tests/loader/`](../tests/loader/) | The loader's logic ([`loader_core_test.cpp`](../tests/loader/loader_core_test.cpp): its `ready`, every refusal of `fw_begin`, `fw_data`, `fw_end` and `loader_exit` in the order of spec §2.2, the repeat of a lost chunk), its link ([`loader_link_test.cpp`](../tests/loader/loader_link_test.cpp)), the state record, SHA-256 against the standard's vectors and the start rule, and [an update that fails or loses power at every step](#the-loader-and-the-failing-flash) |
 | Simulator models | [`tests/sim/`](../tests/sim/) | The simulated clock, links, air and radio behave as the spec's air model says (hop away mid-frame loses it, tuning in less than the sync lead before the SFD ends misses it, overlaps collide, a held link takes nothing) |
 | White-box tests | [`tests/sim/whitebox_test.cpp`](../tests/sim/whitebox_test.cpp) | What no conformance check can observe on the running simulator: timers due in the same µs, the drift of a long strobe with a period that is no whole number of µs, at nanosecond resolution, the accounting of dropped events, which scan dwells hear every short wake-up train |
 | Conformance run | `make conformance-sim` | The spec's own runner drives the simulated co-processor through every check and scenario |
@@ -29,9 +30,41 @@ The unit tests and the simulator tests are one binary. They are deterministic: n
 sleeps, no unseeded randomness. Time exists only as the manual clock of the fake platform or the
 simulated clock.
 
+## The loader and the failing flash
+
+The update loader (spec §3.3; its place in the code is in [Architecture](architecture.md#layers)) is tested on the host
+before any board runs it, because its one safety rule, that an interrupted update never leaves a broken application
+marked valid, cannot be shown by cutting power to a board at a few chosen moments.
+
+**The flash model.** [`sim/sim_flash.h`](../sim/sim_flash.h) is the loader's `Flash` over memory with the behaviour the
+rules rest on: an erase sets a page to `0xFF`, a write only clears bits, and a word written since its erase must not be
+written again (`rewritten_words()` counts such writes and the tests expect 0). `inject_fault()` makes the n-th erase or
+write go wrong, either as a failure the flash survives or as a power loss after which nothing works until the test
+powers the flash up again, and in three ways each: nothing done, half done, all but the last word done. What a cut-off
+operation did not finish holds a fixed pattern that is neither erased nor the old data, so no test passes by accident.
+
+**Every step.** [`loader_interruption_test.cpp`](../tests/loader/loader_interruption_test.cpp) runs an update over a stored
+application and lets every one of its erases and writes fail or lose power, in each of the three ways. After each, the
+loader restarts on the flash the failure left and the test checks that the loader calls an application valid only
+when the application area holds it in full with the hash its record names, and that the update then runs again from
+`fw_begin` and succeeds with no word written twice. The test counts the operations of an uninterrupted update first,
+so a change that adds a write adds its cases.
+
+**The simulator's loader mode.** `kite-sim` boots through the loader's start rule: with a valid application it starts the
+application, which is the same core whatever image was stored (it reports the firmware version the image's header
+named), and with none it starts the real loader on link 0, over the flash model, announcing itself with its `ready`.
+`enter_loader` makes the application ask for the loader across the reset. The spec's conformance run drives this
+through the scenarios `enter_loader_and_leave_it` and `a_loader_answers_only_the_update_messages`, so `make conformance-sim`
+checks the update messages against the simulator.
+
+**What exists and what does not.** The loader's logic, the simulator's loader mode and `enter_loader` in the
+application are tested as described. The loader's firmware for the nRF52840 boards (its UART, its flash writes, its
+start-up) does not exist: no board answers as a loader or reports `loader_entry`, the hardware conformance run cannot cover the loader
+scenarios, and the one measurement on a board is that the hand-over to the firmware behind the loader works.
+
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
@@ -124,7 +157,7 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
@@ -480,7 +513,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 

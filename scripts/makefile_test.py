@@ -56,6 +56,13 @@ class FirmwareFlags(unittest.TestCase):
         self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n().stdout)
         self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n("KITE_RSSI_PROBE=1").stdout)
 
+    def test_handover_builds_the_application_and_the_loader_and_merges_them(self):
+        result = subprocess.run(["make", "-n", "handover-uf2"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("-e xiao_nrf52840_sx1262_handover", result.stdout)
+        self.assertIn("-e xiao_nrf52840_loader_handover", result.stdout)
+        self.assertIn("scripts/handover_uf2.py", result.stdout)
+
     def test_a_measuring_build_is_never_released(self):
         for variables in (["KITE_RSSI_PROBE=1"], ["KITE_RSSI_PROBE=1", "KITE_NRF_RSSI_SPIN=1"], ["KITE_DEV=1"]):
             result = subprocess.run(["make", "-n", "release-files", *variables], cwd=ROOT, capture_output=True,

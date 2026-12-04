@@ -31,3 +31,8 @@
 /// @defgroup kite_ports Ports and boards
 /// @brief Chip- and board-specific code (the nRF52840 platform, links and radio, the SX1262 radio over a
 /// SPI bus, and the pins of each board), and `main.cpp`, the one place that names concrete ports.
+
+/// @defgroup kite_loader Loader
+/// @brief The permanent loader that sits in front of the application and starts it (`loader/`). Its own image with
+/// its own linker script: the portable logic that serves the update messages over the codec's framing, and the
+/// provisional hand-over to the application linked behind it.

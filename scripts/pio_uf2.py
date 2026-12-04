@@ -10,30 +10,13 @@ puts the image at 0x2000 instead of 0x26000, inside the bootloader's reach.
 """
 
 import subprocess
+import sys
 from pathlib import Path
 
 Import("env")  # noqa: F821  (provided by PlatformIO's SCons)
 
-# The nRF52840 family id: the bootloader rejects a UF2 whose id is another chip family's.
-NRF52840_FAMILY_ID = "0xADA52840"
-
-
-def lowest_address(hex_path):
-    """Return the lowest data byte address of an Intel HEX file (record types 00, 02 and 04)."""
-    base, lowest = 0, None
-    for line in hex_path.read_text().splitlines():
-        raw = bytes.fromhex(line.strip()[1:])
-        length, offset, kind = raw[0], (raw[1] << 8) | raw[2], raw[3]
-        if kind == 0 and length:
-            addr = base + offset
-            lowest = addr if lowest is None else min(lowest, addr)
-        elif kind == 2:
-            base = ((raw[4] << 8) | raw[5]) << 4
-        elif kind == 4:
-            base = ((raw[4] << 8) | raw[5]) << 16
-    if lowest is None:
-        raise ValueError(f"{hex_path} holds no data")
-    return lowest
+sys.path.insert(0, str(Path(env["PROJECT_DIR"]) / "scripts"))  # noqa: F821
+from uf2_tools import NRF52840_FAMILY_ID, lowest_address  # noqa: E402
 
 
 def make_uf2(target, source, env):  # noqa: ARG001

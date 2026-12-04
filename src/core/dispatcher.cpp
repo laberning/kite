@@ -203,6 +203,15 @@ void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::EnterBootloade
   request_reboot_(Reboot::BOOTLOADER);
 }
 
+void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::EnterLoader & /*body*/) {
+  if ((info_.caps & bridle::device_caps::LOADER_ENTRY) == 0) {
+    error_(seq, ErrorCode::UNSUPPORTED, lowest_bit(bridle::device_caps::LOADER_ENTRY));
+    return;
+  }
+  ack_(seq);
+  request_reboot_(Reboot::LOADER);
+}
+
 void Dispatcher::request_reboot_(Reboot kind) {
   reboot_ = kind;
   reboot_requested_ms_ = platform_.uptime_ms();
@@ -217,10 +226,18 @@ void Dispatcher::service_reboot(bool output_drained, uint32_t link_withhold_ms) 
     return;
   const Reboot kind = reboot_;
   reboot_ = Reboot::NONE;
-  if (kind == Reboot::SOFT) {
-    platform_.soft_reset();
-  } else {
-    platform_.enter_bootloader();
+  switch (kind) {
+    case Reboot::SOFT:
+      platform_.soft_reset();
+      break;
+    case Reboot::BOOTLOADER:
+      platform_.enter_bootloader();
+      break;
+    case Reboot::LOADER:
+      platform_.enter_loader();
+      break;
+    case Reboot::NONE:
+      break;
   }
 }
 

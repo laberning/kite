@@ -31,11 +31,18 @@ void SimPlatform::reboot(bridle::ResetCause cause) {
   reset_cause_ = cause;
   reset_requested_ = false;
   bootloader_requested_ = false;
+  loader_requested_ = false;
 }
 
 bool SimPlatform::take_reset_request() {
   const bool requested = reset_requested_;
   reset_requested_ = false;
+  return requested;
+}
+
+bool SimPlatform::take_loader_request() {
+  const bool requested = loader_requested_;
+  loader_requested_ = false;
   return requested;
 }
 

@@ -19,7 +19,7 @@ namespace kite::sim {
 /// thread and events run only between the core's calls, so the core's critical sections have
 /// nothing to exclude (ADR 0005).
 ///
-/// `soft_reset()` and `enter_bootloader()` do not restart anything themselves; they record the
+/// `soft_reset()`, `enter_bootloader()` and `enter_loader()` do not restart anything themselves; they record the
 /// request, which the owner of the simulated device takes with take_reset_request() and acts on
 /// after the current event: it rebuilds the core and calls reboot().
 class SimPlatform final : public hal::PlatformHal {
@@ -34,6 +34,7 @@ class SimPlatform final : public hal::PlatformHal {
   bridle::ResetCause reset_cause() override { return reset_cause_; }
   void soft_reset() override { reset_requested_ = true; }
   void enter_bootloader() override { bootloader_requested_ = true; }
+  void enter_loader() override { loader_requested_ = true; }
   uint32_t enter_critical() override { return 0; }
   void exit_critical(uint32_t /*token*/) override {}
 
@@ -45,6 +46,8 @@ class SimPlatform final : public hal::PlatformHal {
   bool take_reset_request();
   /// True once after the core called enter_bootloader(); the request is then cleared.
   bool take_bootloader_request();
+  /// True once after the core called enter_loader(); the request is then cleared.
+  bool take_loader_request();
 
  private:
   SimClock &clock_;                                               ///< Time and the alarm's event queue.
@@ -53,6 +56,7 @@ class SimPlatform final : public hal::PlatformHal {
   SimClock::EventId alarm_{0};                                    ///< The pending alarm's event, 0 when none.
   bool reset_requested_{false};                                   ///< The core asked for a soft reset.
   bool bootloader_requested_{false};                              ///< The core asked for the bootloader.
+  bool loader_requested_{false};                                  ///< The core asked for the loader.
 };
 
 }  // namespace kite::sim
