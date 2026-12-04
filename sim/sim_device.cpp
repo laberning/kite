@@ -27,7 +27,7 @@ constexpr uint16_t LOADER_REPLY_MS = 1000;
 
 /// The device capabilities of the simulated application: the nRF52840's, and `loader_entry`, because the simulated
 /// device runs a loader in front of it (spec §3.3).
-constexpr uint32_t DEVICE_CAPS = models::nrf52840::DEVICE_CAPS | bridle::device_caps::LOADER_ENTRY;
+constexpr uint32_t DEVICE_CAPS = models::nrf52840::DEVICE_CAPS_BEHIND_LOADER;
 
 /// Where the loader's state page sits on a board behind a loader.
 constexpr uint32_t STATE_ORIGIN = 0x2F000;
@@ -99,7 +99,8 @@ void SimDevice::boot(bridle::ResetCause cause) {
   radio_.reset();
   gfsk_radio_.reset();
   loader::AppRecord record;
-  const bool valid = loader::decode_record(flash_.read(LAYOUT.state_origin), record);
+  const bool valid =
+      loader::LoaderCore({SIM_LOADER_VERSION, BOARD_NAME, LOADER_REPLY_MS}, LAYOUT, flash_, cause).application(record);
   const bool wanted = loader_requested_;
   loader_requested_ = false;  // the loader reads the request and clears it, as it does the retained register
   if (loader::decide_start(wanted, valid) == loader::StartDecision::APPLICATION) {

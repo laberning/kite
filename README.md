@@ -43,8 +43,10 @@ The release files are named `kite-<version>-<image>.uf2`. [Boards](docs/boards.m
 ## Status
 
 Kite implements every command and event of Bridle protocol 0.11 for both radios and passes the specification's
-conformance checks on a simulator. The protocol's update loader runs in the simulator only: no board has one, so a
-board answers `enter_loader` with `unsupported`. The 2.4 GHz checks were run on hardware; the 868 MHz radio's transmit bytes and
+conformance checks on a simulator. Every board build puts the protocol's update loader in front of Kite
+([ADR 0017](docs/adr/0017-the-loader-and-the-application-share-a-fixed-flash-layout.md),
+[ADR 0018](docs/adr/0018-the-loader-serves-the-update-messages-and-never-hangs.md)); its rules pass the conformance
+checks on the simulator. The 2.4 GHz checks were run on hardware; the 868 MHz radio's transmit bytes and
 timing, receive, clear-channel check and false preambles were measured under protocol 0.4 and have not been repeated.
 On 2026-12-04 a Somfy Izymo dimmer and a Somfy Sunea io awning answered through that 868 MHz radio, behind a Home IO
 Control hub, on firmware `0.9.0-dev.3+gda0d5c2` (the sources of 0.10.0); [ADR 0016](docs/adr/0016-real-devices-answer-through-the-868-mhz-radio.md) says what was shown.

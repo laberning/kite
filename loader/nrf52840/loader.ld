@@ -1,8 +1,11 @@
-/* Linker script of the loader (provisional). The loader owns the first `KITE_LOADER_SIZE` bytes of the
-   application area; the addresses come from platformio.ini [handover] as --defsym, like the application's script
-   (boards/nrf52840_s140_v7_behind_loader.ld). The loader has no writable data, so RAM is the stack only. */
+/* Linker script of the loader. It owns the first KITE_LOADER_SIZE bytes of the application area, from the SoftDevice's
+   end: the symbols come from loader/layout.h through scripts/pio_layout.py (--defsym), like the application's script
+   (boards/nrf52840_app.ld), so the two never disagree. The loader has no writable data, so RAM is the stack only. */
 
 ENTRY(loader_reset_handler)
+
+/* memcpy and memset of the C library are all that the compiler's calls need. */
+GROUP(-lgcc -lc -lnosys)
 
 MEMORY
 {

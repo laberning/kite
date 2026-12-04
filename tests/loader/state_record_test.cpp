@@ -7,7 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -43,6 +45,23 @@ TEST(StateRecord, ARecordIsReadBackAsWritten) {
   ASSERT_EQ(read.version_len, record.version_len);
   EXPECT_EQ(std::memcmp(read.version, record.version, read.version_len), 0);
   EXPECT_EQ(std::memcmp(read.sha256, record.sha256, kSha256Bytes), 0);
+}
+
+/// The record of sample() as the tools that install an application write it (scripts/state_record.py, whose test
+/// holds the same bytes): the layout of the flash form is a contract between the loader and those tools.
+constexpr char kGoldenHex[] =
+    "4b4c445201000000cd810100000b0e00a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+    "76302e31312e302d332d67616263000000000000000000000000000000000000cd5300000d60dec0";
+
+TEST(StateRecord, TheFlashFormIsTheOneTheInstallToolsWrite) {
+  const std::vector<uint8_t> bytes = encoded(sample());
+  std::string hex;
+  for (const uint8_t byte : bytes) {
+    char two[3];
+    std::snprintf(two, sizeof(two), "%02x", byte);
+    hex += two;
+  }
+  EXPECT_EQ(hex, kGoldenHex);
 }
 
 TEST(StateRecord, AFullLengthVersionIsKept) {

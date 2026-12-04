@@ -83,14 +83,4 @@ uint8_t frequency_register(uint32_t freq_hz) {
   return static_cast<uint8_t>((freq_hz - FREQUENCY_BASE_HZ) / FREQUENCY_STEP_HZ);
 }
 
-bridle::ResetCause reset_cause_from_resetreas(uint32_t resetreas) {
-  if ((resetreas & (resetreas::DOG | resetreas::LOCKUP)) != 0)
-    return bridle::ResetCause::WATCHDOG;
-  if ((resetreas & resetreas::SREQ) != 0)
-    return bridle::ResetCause::SOFT;
-  if ((resetreas & resetreas::RESETPIN) != 0)
-    return bridle::ResetCause::PIN;
-  return bridle::ResetCause::POWER_ON;
-}
-
 }  // namespace kite::models::nrf52840

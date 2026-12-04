@@ -34,5 +34,6 @@
 
 /// @defgroup kite_loader Loader
 /// @brief The permanent loader that sits in front of the application and starts it (`loader/`). Its own image with
-/// its own linker script: the portable logic that serves the update messages over the codec's framing, and the
-/// provisional hand-over to the application linked behind it.
+/// its own linker script: the portable logic that serves the update messages over the codec's framing and stores,
+/// checks and validates an application, the flash layout it shares with the application, and its nRF52840 port (UART,
+/// NVMC, start-up and the hand-over to the application linked behind it).

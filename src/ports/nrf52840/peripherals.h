@@ -5,7 +5,7 @@
 /// next to what the Adafruit Arduino core uses, so the two never collide.
 /// @ingroup kite_ports
 
-#include <Arduino.h>  // brings in nrf.h
+#include <nrf.h>
 
 #include <cstdint>
 

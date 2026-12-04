@@ -7,11 +7,12 @@
 
 #include "core/time.h"
 #include "ports/nrf52840/peripherals.h"
+#include "ports/nrf52840/uarte_baud.h"
+#include "ports/nrf52840/uarte_rx_counter.h"
 
 #include <Arduino.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstring>
 
 namespace kite::ports::nrf52840 {
@@ -23,32 +24,8 @@ namespace {
 /// The instance Kite owns (see Allocation); UARTE0 belongs to the Adafruit core's `Serial1`.
 NRF_UARTE_Type *const UART = NRF_UARTE1;
 
-/// The counter of received bytes (see Allocation).
-NRF_TIMER_Type *const rx_counter = rx_counter_timer();
-
 /// Pin select value that leaves a UARTE signal unconnected.
 constexpr uint32_t PSEL_DISCONNECTED = 0xFFFFFFFFUL;
-
-/// The UARTE `BAUDRATE` register value for @p baud: the rates the chip offers that a bench adapter can send.
-/// An unsupported rate is a compile error, never a silent fallback.
-constexpr uint32_t baudrate_register(uint32_t baud) {
-  switch (baud) {
-    case 115200:
-      return UARTE_BAUDRATE_BAUDRATE_Baud115200;
-    case 230400:
-      return UARTE_BAUDRATE_BAUDRATE_Baud230400;
-    case 460800:
-      return UARTE_BAUDRATE_BAUDRATE_Baud460800;
-    case 921600:
-      return UARTE_BAUDRATE_BAUDRATE_Baud921600;
-    case 1000000:
-      return UARTE_BAUDRATE_BAUDRATE_Baud1M;
-    default:
-      return 0;
-  }
-}
-static_assert(baudrate_register(UarteLink::BAUD) != 0,
-              "KITE_UART_BAUD must be 115200, 230400, 460800, 921600 or 1000000");
 
 /// The link whose handler UARTE1_IRQHandler runs; set by begin().
 UarteLink *active_link = nullptr;
@@ -65,18 +42,9 @@ void UarteLink::begin() {
   UART->PSEL.RTS = PSEL_DISCONNECTED;
   UART->CONFIG = (UARTE_CONFIG_HWFC_Disabled << UARTE_CONFIG_HWFC_Pos) |
                  (UARTE_CONFIG_PARITY_Excluded << UARTE_CONFIG_PARITY_Pos);  // 8N1; one stop bit is the only choice
-  UART->BAUDRATE = baudrate_register(BAUD);
+  UART->BAUDRATE = baudrate_register(UART_BAUD);
 
-  // The byte counter: every RXDRDY counts, and the count is latched at every ENDRX, both by hardware (PPI), so no
-  // interrupt latency enters either. Set up before the receiver starts, so no byte is missed.
-  rx_counter->TASKS_STOP = 1;
-  rx_counter->MODE = TIMER_MODE_MODE_Counter;
-  rx_counter->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
-  rx_counter->TASKS_CLEAR = 1;
-  rx_counter->TASKS_START = 1;
-  ppi_connect(PpiChannel::RXDRDY_COUNT, UART->EVENTS_RXDRDY, rx_counter->TASKS_COUNT);
-  ppi_connect(PpiChannel::RX_BUFFER_END, UART->EVENTS_ENDRX, rx_counter->TASKS_CAPTURE[RxCounterChannel::BUFFER_END]);
-  NRF_PPI->CHENSET = (1UL << PpiChannel::RXDRDY_COUNT) | (1UL << PpiChannel::RX_BUFFER_END);
+  start_rx_counter(UART);  // before the receiver starts, so no byte is missed
 
   UART->ENABLE = UARTE_ENABLE_ENABLE_Enabled;
 
@@ -101,14 +69,7 @@ void UarteLink::begin() {
   UART->TASKS_STARTRX = 1;
 }
 
-uint32_t UarteLink::read_count_() {
-  rx_counter->TASKS_CAPTURE[RxCounterChannel::READ] = 1;
-  const uint32_t count = rx_counter->CC[RxCounterChannel::READ];
-  // The bytes the count vouches for are written by the DMA, which the compiler cannot see: no read of a buffer may move
-  // before the count was read.
-  std::atomic_signal_fence(std::memory_order_seq_cst);
-  return count;
-}
+uint32_t UarteLink::read_count_() { return read_rx_count(); }
 
 bool UarteLink::count_errors_() {
   const uint32_t flags = UART->ERRORSRC;
@@ -191,7 +152,7 @@ void UarteLink::handle_interrupt_() {
   // advanced before the free buffer for the next transfer is chosen.
   if (UART->EVENTS_ENDRX != 0) {
     UART->EVENTS_ENDRX = 0;
-    rx_.buffer_ended(rx_counter->CC[RxCounterChannel::BUFFER_END], UART->RXD.AMOUNT);
+    rx_.buffer_ended(rx_count_at_buffer_end(), UART->RXD.AMOUNT);
   }
   if (UART->EVENTS_RXSTARTED != 0) {
     UART->EVENTS_RXSTARTED = 0;

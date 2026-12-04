@@ -4,7 +4,7 @@
 /// @brief Pins by nRF number, and the few GPIO operations the port needs.
 /// @ingroup kite_ports
 
-#include <Arduino.h>  // brings in nrf.h: NRF_P0, NRF_P1 and the PIN_CNF fields
+#include <nrf.h>  // NRF_P0, NRF_P1 and the PIN_CNF fields (the loader uses this header without the Arduino core)
 
 #include <cstdint>
 

@@ -42,6 +42,22 @@ the release file names (`kite-<version>-<image>.uf2`). The pins are in the board
 
 What the LED shows is in [Flashing](flashing.md#check-that-it-runs).
 
+## Where the firmware sits in flash
+
+Every board runs the update loader in front of Kite. The flash is the same on both bootloader variants, one page
+further up on the XIAO because its SoftDevice is one page larger
+([ADR 0017](adr/0017-the-loader-and-the-application-share-a-fixed-flash-layout.md)):
+
+| Area | ItsyBitsy and Feather (S140 6.1.1) | Both XIAO boards (S140 7.3.0) | Size |
+|---|---|---|---|
+| Loader | `0x26000` | `0x27000` | 32 KB reserved; the build measures about 6 KB |
+| State page, the record of the valid application | `0x2E000` | `0x2F000` | 4 KB |
+| Kite | `0x2F000` | `0x30000` | up to `0xED000`, the end of the Arduino core's application area |
+
+The numbers are written once, in [`loader/layout.h`](../loader/layout.h). `make loader-uf2 BOARD=<image>` writes the
+UF2 that installs all three areas (the loader, the state record, Kite) in one drag onto the bootloader drive; the `.uf2`
+of an application environment alone holds Kite only and does not start: the loader starts an application only when the state record vouches for its hash.
+
 ## XIAO with the Wio-SX1262
 
 The pin-header Wio-SX1262 stacks on the XIAO's pads and adds an 868 MHz radio as radio 1; the UART wires stay as

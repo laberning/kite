@@ -10,6 +10,7 @@
 #include "hal/platform_hal.h"
 #include "models/nrf52840_uarte_rx.h"
 #include "ports/nrf52840/gpio.h"
+#include "ports/nrf52840/uarte_baud.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -73,12 +74,8 @@ namespace kite::ports::nrf52840 {
 /// board with nothing wired to them sees no bytes.
 class UarteLink final : public hal::LinkHal {
  public:
-  /// The UART's baud rate: the spec's 1 Mbaud unless the build names another (see the class text).
-#ifdef KITE_UART_BAUD
-  static constexpr uint32_t BAUD = KITE_UART_BAUD;
-#else
-  static constexpr uint32_t BAUD = 1000000;
-#endif
+  /// The UART's baud rate: the spec's 1 Mbaud unless the build names another (see the class text, uarte_baud.h).
+  static constexpr uint32_t BAUD = UART_BAUD;
   /// Bytes one write() can take; the longest wire frame (`codec::MAX_WIRE`) fits.
   static constexpr size_t TX_CAPACITY = 160;
   /// How long tx_idle() waits after `ENDTX` for the last byte's stop bit to leave, in µs: one 8N1 character at BAUD

@@ -27,7 +27,9 @@ make session-replay   # the host sessions recorded in tests/corpus/sessions, rep
 make script-test      # the self-tests of the scripts in scripts/
 make doxygen-check    # every file, type, member and function carries its Doxygen comment (no Doxygen needed)
 make build BOARD=itsybitsy_nrf52840    # one firmware; BOARD is an environment of platformio.ini
-make build-all        # every board (itsybitsy_nrf52840, xiao_nrf52840, xiao_nrf52840_sx1262, feather_nrf52840)
+make build-all        # every board (itsybitsy_nrf52840, xiao_nrf52840, xiao_nrf52840_sx1262, feather_nrf52840) and the loader of each (`loader_<board>`)
+make loader-size      # builds the four loaders, prints each one's size against the 32 KB reserve, fails above half of it
+make loader-uf2 BOARD=…  # build/loader/kite-loader-<board>.uf2: loader, the record of the application and the application in one file, for a first install by UF2
 make build KITE_DEV=1 # a development firmware: all log levels (KITE_LOG_LEVEL 4) and the development-only params
 make build KITE_RSSI_SETTLE_US=N  # a build with another clear-channel settle on the SX1262 (for measuring it; see docs/testing.md)
 make build KITE_NRF_RSSI_SETTLE_US=N  # a build with another RSSI settle on the nRF52840 802.15.4 radio (for measuring it; see docs/testing.md)
@@ -35,8 +37,8 @@ make build KITE_NRF_RSSI_SPIN=1 KITE_RSSI_PROBE=1  # a measuring build whose `ge
 make build KITE_RSSI_PROBE=1  # a build that logs how long each `get_rssi` reply took on its own clock (docs/testing.md, scripts/rssi_reply.py)
 make unit-test-probe  # the host tests with that measurement compiled in
 make unit-test-dev    # the host tests with the development measurements (KITE_DEV) compiled in
-make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port)
-make uf2 BOARD=…      # build, then print the path of firmware.uf2 (UF2_DRIVE=/mnt/e also copies it)
+make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port); uploads the loader, the state record and the application as one image (an application on its own would not start: the loader checks its hash against the record)
+make uf2 BOARD=…      # make loader-uf2, then print the path of its .uf2 (UF2_DRIVE=/mnt/e also copies it)
 make release-files   # (refuses KITE_DEV, KITE_RSSI_PROBE and KITE_NRF_RSSI_SPIN builds) build-all, then build/release/: kite-<version>-<board>.uf2 per board, SHA256SUMS, release notes
 make logs BOARD=…     # serial monitor
 make fuzz-codec       # libFuzzer on the codec, FUZZ_TIME seconds (default 60), seeded from the vectors
@@ -81,7 +83,7 @@ rules (`99-platformio-udev.rules`, see the
 [PlatformIO udev guide](https://docs.platformio.org/en/latest/core/installation/udev-rules.html))
 and membership of the `dialout` group.
 
-A UF2 file needs none of this: `make uf2 BOARD=<env>` prints the path of `firmware.uf2`; flash it as described in
+A UF2 file needs none of this: `make uf2 BOARD=<env>` prints the path of the combined UF2 of `make loader-uf2`; flash it as described in
 [Flashing](flashing.md#put-it-on-the-board), by double-tap reset and dragging the file onto the drive that appears in
 Windows Explorer.
 

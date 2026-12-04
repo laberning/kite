@@ -72,7 +72,10 @@ script-test: tools
 	@python3 scripts/upload_test.py
 	@python3 scripts/makefile_test.py
 	@python3 scripts/release_files_test.py
-	@python3 scripts/handover_uf2_test.py
+	@$(PY) scripts/combined_uf2_test.py
+	@$(PY) scripts/state_record_test.py
+	@python3 scripts/layout_header_test.py
+	@python3 scripts/loader_size_test.py
 	@$(PY) scripts/bench_test.py
 	@$(PY) scripts/bench868_test.py
 	@$(PY) scripts/rssi_reply_test.py
@@ -247,7 +250,7 @@ fuzz-dispatcher: tools
 # === Firmware (PlatformIO through scripts/pio.sh, pinned) =====================
 BOARDS := itsybitsy_nrf52840 xiao_nrf52840 xiao_nrf52840_sx1262 feather_nrf52840
 BOARD ?= itsybitsy_nrf52840
-UF2_FILE = .pio/build/$(BOARD)/firmware.uf2
+UF2_FILE = build/loader/kite-loader-$(BOARD).uf2
 UF2_DRIVE ?=
 # KITE_DEV=1 builds a development firmware: every log level (KITE_LOG_LEVEL 4, so check C8 can see
 # `log` events) and the development-only vendor params. Release builds send errors and warnings only.
@@ -279,10 +282,28 @@ FIRMWARE_ENV := $(if $(strip $(FIRMWARE_FLAGS)),PLATFORMIO_BUILD_FLAGS="$(strip 
 build:
 	$(FIRMWARE_ENV) scripts/pio.sh run -e $(BOARD)
 
-build-all:
-	$(FIRMWARE_ENV) scripts/pio.sh run $(addprefix -e ,$(BOARDS))
+# The loader of each board (platformio.ini `loader_<board>`, Kite ADR 0018): built with every application, so a change that
+# breaks either shows in `make build-all`.
+LOADER_ENVS := $(addprefix loader_,$(BOARDS))
 
+build-all:
+	$(FIRMWARE_ENV) scripts/pio.sh run $(addprefix -e ,$(BOARDS) $(LOADER_ENVS))
+
+build-loaders:
+	$(FIRMWARE_ENV) scripts/pio.sh run $(addprefix -e ,$(LOADER_ENVS))
+
+# The size of each loader against its reserve (loader/layout.h); fails when a loader is over half of it.
+loader-size: build-loaders
+	python3 scripts/loader_size.py $(BOARDS)
+
+# The serial DFU image is the loader, the state record and the application (scripts/pio_combined_dfu.py), so the loader
+# builds first; an application on its own is never uploaded. The loader's hex is copied out of .pio/build before the
+# upload run: that run has other environment variables (the upload port), so PlatformIO takes it for another project
+# and cleans every build directory (scripts/combined_uf2.py, loader_image_path()).
 upload:
+	$(FIRMWARE_ENV) scripts/pio.sh run -e loader_$(BOARD)
+	mkdir -p build/loader
+	cp .pio/build/loader_$(BOARD)/firmware.hex build/loader/loader_$(BOARD).hex
 	$(FIRMWARE_ENV) scripts/upload.sh $(BOARD)
 
 # The files of a release under build/release/: one kite-<version>-<board>.uf2 per board, SHA256SUMS and the
@@ -298,23 +319,22 @@ endif
 release-files: build-all
 	python3 scripts/release_files.py --out build/release $(if $(RELEASE_TAG),--expect-tag $(RELEASE_TAG)) $(BOARDS)
 
-# Feasibility scaffolding of the update loader (platformio.ini [handover]): the minimal loader and an unchanged Kite linked behind
-# it, merged into one .uf2 under build/handover/. The application builds first: it installs the Adafruit core package whose
-# headers the loader takes. Flash the result by hand to a board in its bootloader (the XIAO with the Wio-SX1262).
-HANDOVER_LOADER_ENV := xiao_nrf52840_loader_handover
-HANDOVER_APP_ENV := xiao_nrf52840_sx1262_handover
-HANDOVER_UF2 := build/handover/kite-handover-xiao_nrf52840_sx1262.uf2
+# One .uf2 for BOARD that installs the loader, the record of the application and the application (scripts/combined_uf2.py),
+# under build/loader/. Flash it by hand to a board in its bootloader (double-tap reset, drag the file onto the drive). The
+# application builds first: it installs the Adafruit core package whose converter this takes. The .uf2 of an application
+# environment alone starts only on a board that has the loader.
 PIO_PACKAGES ?= $(or $(PLATFORMIO_CORE_DIR),$(HOME)/.platformio)/packages
-handover-uf2:
-	scripts/pio.sh run -e $(HANDOVER_APP_ENV)
-	scripts/pio.sh run -e $(HANDOVER_LOADER_ENV)
-	python3 scripts/handover_uf2.py --uf2conv $(PIO_PACKAGES)/framework-arduinoadafruitnrf52/tools/uf2conv/uf2conv.py \
-	  --out $(HANDOVER_UF2) .pio/build/$(HANDOVER_LOADER_ENV)/firmware.hex .pio/build/$(HANDOVER_APP_ENV)/firmware.hex
+COMBINED_UF2 = $(UF2_FILE)
+loader-uf2: tools
+	$(FIRMWARE_ENV) scripts/pio.sh run -e $(BOARD) -e loader_$(BOARD)
+	$(PY) scripts/combined_uf2.py --board $(BOARD) --uf2conv $(PIO_PACKAGES)/framework-arduinoadafruitnrf52/tools/uf2conv/uf2conv.py \
+	  --out $(COMBINED_UF2)
 
 # The .uf2 for the board's bootloader: double-tap reset, then drag it onto the drive that appears.
 # Needs no serial port, so it is the way to flash from WSL2. UF2_DRIVE (a mounted bootloader drive,
-# e.g. /mnt/e after `sudo mount -t drvfs E: /mnt/e`) copies it there too.
-uf2: build
+# e.g. /mnt/e after `sudo mount -t drvfs E: /mnt/e`) copies it there too. It is the combined .uf2 of
+# loader-uf2, as `make upload` sends the combined image: an application on its own would not start.
+uf2: loader-uf2
 	@echo "$(UF2_FILE)"
 	@if [ -n "$(UF2_DRIVE)" ]; then cp "$(UF2_FILE)" "$(UF2_DRIVE)/" && echo "copied to $(UF2_DRIVE)"; fi
 
@@ -326,11 +346,11 @@ logs:
 # .github/workflows/ci.yml runs `make check`, so every target below runs in CI too.
 lint: format-check yamllint clang-tidy include-graph script-test bridle-check docs-link-check docs-prose-check doxygen-check
 test: unit-test unit-test-asan unit-test-probe unit-test-dev
-check: lint test build-all conformance-sim session-replay
+check: lint test build-all loader-size conformance-sim session-replay
 
 # The name Home IO Control also accepts.
 test-unit: unit-test
 
 .PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
-	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all release-files upload uf2 handover-uf2 logs lint \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all build-loaders loader-size release-files upload uf2 loader-uf2 logs lint \
 	test check test-unit

@@ -59,8 +59,19 @@ checks the update messages against the simulator.
 
 **What exists and what does not.** The loader's logic, the simulator's loader mode and `enter_loader` in the
 application are tested as described. The loader's firmware for the nRF52840 boards (its UART, its flash writes, its
-start-up) does not exist: no board answers as a loader or reports `loader_entry`, the hardware conformance run cannot cover the loader
-scenarios, and the one measurement on a board is that the hand-over to the firmware behind the loader works.
+start-up and hand-over) is built for all four boards by `make build-all`, and `make loader-size` holds each to half its
+reserve. What the host tests cover of it is what needs no register: the layout
+([`layout_test.cpp`](../tests/loader/layout_test.cpp): areas in order, on pages, the reserve), the check on the application's first
+words and the boot decision over the flash an update leaves
+([`app_image_test.cpp`](../tests/loader/app_image_test.cpp), [`loader_boot_test.cpp`](../tests/loader/loader_boot_test.cpp)), the window the flash driver
+confines itself to ([`flash_window_test.cpp`](../tests/loader/flash_window_test.cpp)) and the retained request
+([`retained_request_test.cpp`](../tests/loader/retained_request_test.cpp)). The register code (NVMC, UARTE1, the hand-over) and
+the board behaviour (the retained register across the bootloader, an update over the UART, an update cut by a power loss,
+an image for another board) are checked on a board by hand: on the XIAO with the Wio-SX1262, three updates over the UART
+at 1 Mbaud (1269 full-size `fw_data` frames, no retry), an update cut by a power loss that comes back in loader mode and
+completes on the next try, and an image for another board refused; on the ItsyBitsy (S140 v6) Kite starts behind the
+loader. Check L1 and the loader scenarios run on a board over the UART only
+([On hardware](#on-hardware)).
 
 ## What checks what
 
@@ -174,17 +185,28 @@ for the first run, a release build for the second.
 
 **Runs.** From the repository root. Name the boards by their `/dev/serial/by-id/` paths (the
 `ttyACMn` numbers change at every reset), and give the runs the time USB needs
-(`--boot-timeout-s 20`: a board that resets re-enumerates first):
+(`--boot-timeout-s 20`: a board that resets re-enumerates first).
+
+**Keep the loader off USB.** A Kite board build sits behind the loader and states device cap `loader_entry`, so check
+L1 and the scenarios that need that cap (`enter_loader_and_leave_it`, `a_loader_answers_only_the_update_messages`,
+`a_wrong_board_is_refused`, `a_bad_header_is_refused`) send it `enter_loader`. The loader serves the UART only
+([ADR 0018](adr/0018-the-loader-serves-the-update-messages-and-never-hangs.md)), so after an `enter_loader` sent over USB
+the board's USB port is gone and the runner cannot bring the board back; press reset once and Kite starts again. The
+runner has no option that leaves a check or a scenario out: `--checks` and `--scenarios` name the ones to run, and
+without them it runs all. A run over USB therefore names its checks without L1 and its scenarios with `$USB_SCENARIOS`
+(the scenarios that need no air and no loader; the others are skipped on a board anyway), and L1 with the loader
+scenarios runs over the UART:
 
 ```bash
 DUT=/dev/serial/by-id/usb-Adafruit_ItsyBitsy_nRF52840_Express_…-if00
 REF=/dev/serial/by-id/usb-Seeed_Studio_XIAO_nRF52840_…-if00
-COMMON="--boot-timeout-s 20 --path-loss-db 35"
+USB_SCENARIOS="--scenarios boot_handshake,tx_while_transmitting_is_busy,liveness_stats_reply"
+COMMON="--boot-timeout-s 20 --path-loss-db 35 $USB_SCENARIOS"
 
-# Link-only checks over USB, then over the UART (the adapter): C1, C3, C5, C9. Add `--baud N` to
-# a UART run when the DUT was built with KITE_UART_BAUD=N (a host or adapter that cannot run 1 Mbaud)
-bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C3,C5,C9
-bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9
+# Link-only checks over USB, then over the UART (the adapter), where L1 and every scenario run too. Add
+# `--baud N` to a UART run when the DUT was built with KITE_UART_BAUD=N (a host or adapter that cannot run 1 Mbaud)
+bridle-conformance --port $DUT --boot-timeout-s 20 $USB_SCENARIOS --checks C1,C3,C5,C9
+bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9,L1
 
 # The air-side checks, with the second board as the reference radio
 bridle-conformance --port $DUT --ref-port $REF $COMMON \
@@ -194,8 +216,9 @@ bridle-conformance --port $DUT --ref-port $REF $COMMON \
 # reset: after a UART run, reset the DUT through the UART (`soft_reset`) before one that starts on USB
 bridle-conformance --port $DUT --ref-port $REF --port2 /dev/ttyUSB0 $COMMON --checks C7
 
-# The same with a release build on the DUT
-bridle-conformance --port $DUT --ref-port $REF $COMMON --release-build
+# The same with a release build on the DUT: every check but the loader's
+bridle-conformance --port $DUT --ref-port $REF $COMMON --release-build \
+    --checks C1,C2,C3,C4,C5,C6,C7,C8,C9,C10,C11,Q1,Q2,Q3,Q4,Q5,Q6,Q7,Q8,Q9,Q10,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10
 ```
 
 Then swap the boards' roles (the other board as the DUT) and run again. `--path-loss-db` is the loss
@@ -217,9 +240,9 @@ the build is pinned to; while the table says "to be measured" the runner reports
 
 ```bash
 # Q10 on the ItsyBitsy (an 802.15.4 radio) with an external carrier on 2450 MHz and no reference board
-bridle-conformance --port $ITSY --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks Q10
+bridle-conformance --port $ITSY --boot-timeout-s 20 $USB_SCENARIOS --ref-cmd "$CARRIER_CMD" --checks Q10
 # F10 on the XIAO with the Wio-SX1262 (its gfsk_raw radio) with the same hook on 868.95 MHz
-bridle-conformance --port $XIAO --boot-timeout-s 20 --ref-cmd "$CARRIER_CMD" --checks F10
+bridle-conformance --port $XIAO --boot-timeout-s 20 $USB_SCENARIOS --ref-cmd "$CARRIER_CMD" --checks F10
 # Q10 with the second board as the reference radio (it sends the 802.15.4 carrier itself)
 bridle-conformance --port $ITSY --ref-port $XIAO_PLAIN $COMMON --checks Q10
 ```

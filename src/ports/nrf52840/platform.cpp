@@ -8,6 +8,7 @@
 
 #include "models/nrf52840_802154.h"
 #include "models/nrf52840_loader.h"
+#include "models/nrf52840_reset.h"
 
 #include <Arduino.h>
 

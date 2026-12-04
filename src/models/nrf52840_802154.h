@@ -2,11 +2,11 @@
 
 /// @file nrf52840_802154.h
 /// @brief The nRF52840 RADIO in 802.15.4 mode as data and pure functions: what `ready` advertises,
-/// the TX power steps, the frequency register and the reset-cause mapping. The port programs the
-/// registers with these values and the simulator reports the same, so both describe one radio.
+/// the TX power steps and the frequency register. The port programs the registers with these values and the simulator
+/// reports the same, so both describe one radio.
 ///
 /// Sources are the nRF52840 Product Specification, chapters "RADIO — 2.4 GHz radio" (modes,
-/// ramp-up timing, registers TXPOWER and FREQUENCY) and "POWER" (register RESETREAS).
+/// ramp-up timing, registers TXPOWER and FREQUENCY).
 /// @ingroup kite_models
 
 #include "bridle_protocol.h"
@@ -56,9 +56,13 @@ static constexpr uint16_t STROBE_MIN_GAP_US = 71;
 hal::RadioInfo radio_info();
 
 /// The device capabilities of a Kite build for this chip: `bootloader` and `usb_cdc` (spec §3.2).
-/// Kite has one radio at a time, so never `concurrent_radios`. Not `loader_entry`: a board build has no loader in
-/// front of it, and spec §3.3 gives that cap only to a port that has one (the simulator adds it, see sim_device.cpp).
+/// Kite has one radio at a time, so never `concurrent_radios`. Not `loader_entry`: spec §3.3 gives that cap only to a
+/// port that has a loader in front of the application, which DEVICE_CAPS_BEHIND_LOADER says.
 static constexpr uint32_t DEVICE_CAPS = bridle::device_caps::BOOTLOADER | bridle::device_caps::USB_CDC;
+
+/// The device capabilities of a build that runs behind the loader (every board build, `KITE_BEHIND_LOADER`, and the
+/// simulator): DEVICE_CAPS and `loader_entry`, because `enter_loader` has a loader to reach (spec §3.3).
+static constexpr uint32_t DEVICE_CAPS_BEHIND_LOADER = DEVICE_CAPS | bridle::device_caps::LOADER_ENTRY;
 
 /// The chip's registered id in `ready` (spec §3.2).
 static constexpr bridle::Chip CHIP = bridle::Chip::NRF52840;
@@ -541,21 +545,5 @@ TxPowerStep apply_tx_power(int requested_dbm);
 /// 2400. The caller passes only channel centres (`ieee802154::is_channel_centre`), which are whole
 /// MHz.
 uint8_t frequency_register(uint32_t freq_hz);
-
-// === Reset cause (register RESETREAS) ===
-
-/// Bits of register `RESETREAS` (product specification, POWER).
-namespace resetreas {
-static constexpr uint32_t RESETPIN = 1U << 0;  ///< Reset from the pin.
-static constexpr uint32_t DOG = 1U << 1;       ///< Watchdog reset.
-static constexpr uint32_t SREQ = 1U << 2;      ///< Soft reset through `AIRCR.SYSRESETREQ`.
-static constexpr uint32_t LOCKUP = 1U << 3;    ///< CPU lockup reset.
-}  // namespace resetreas
-
-/// The Bridle `reset_cause` for the value of `RESETREAS` read after boot. Power-on and brown-out
-/// leave the register empty, so both report `power_on`; brown-out cannot be told apart. Where
-/// several bits are set the first that applies wins, in the order watchdog (a `DOG` or `LOCKUP`
-/// reset is a recovery from a hang), soft, pin.
-bridle::ResetCause reset_cause_from_resetreas(uint32_t resetreas);
 
 }  // namespace kite::models::nrf52840

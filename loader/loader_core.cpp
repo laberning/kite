@@ -4,6 +4,8 @@
 
 #include "loader_core.h"
 
+#include <cstring>
+
 #include "core/codec/messages.h"
 #include "sha256.h"
 
@@ -81,7 +83,19 @@ void LoaderCore::flash_fail_(uint8_t seq, FlashFailStage stage, Reply &reply) {
 // === State ===
 
 bool LoaderCore::application(AppRecord &record) const {
-  return decode_record(flash_.read(layout_.state_origin), record);
+  AppRecord stored;
+  if (!decode_record(flash_.read(layout_.state_origin), stored) || stored.body_bytes == 0 ||
+      stored.body_bytes > layout_.app_bytes)
+    return false;
+  // The record says what the application must hash to; the loader holds the strongest start rule, so it asks flash
+  // every time, not only after an update: bytes that changed since (corruption, an application written without a
+  // record) never start.
+  uint8_t digest[kSha256Bytes];
+  hash_application_(stored.body_bytes, digest);
+  if (std::memcmp(digest, stored.sha256, kSha256Bytes) != 0)
+    return false;
+  record = stored;
+  return true;
 }
 
 bool LoaderCore::application_valid() const {

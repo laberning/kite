@@ -27,18 +27,7 @@
 #include "ports/nrf52840/uarte_link.h"
 #include "ports/nrf52840/usb_link.h"
 
-#if defined(KITE_BOARD_ITSYBITSY_NRF52840)
-#include "boards/itsybitsy_nrf52840.h"
-#elif defined(KITE_BOARD_XIAO_NRF52840)
-#include "boards/xiao_nrf52840.h"
-#elif defined(KITE_BOARD_XIAO_NRF52840_SX1262)
-#include "boards/xiao_nrf52840.h"  // the UART and the LED
-#include "boards/xiao_nrf52840_sx1262.h"
-#elif defined(KITE_BOARD_FEATHER_NRF52840)
-#include "boards/feather_nrf52840.h"
-#else
-#error "no board selected: build through platformio.ini"
-#endif
+#include "selected_board.h"
 
 #ifndef KITE_FW_VERSION
 #error "KITE_FW_VERSION is set by scripts/pio_version.py: build through platformio.ini"
@@ -88,19 +77,22 @@ kite::ports::sx1262::RadioSx1262 sx1262(sx1262_bus, platform,
 #endif
 StatusLed led(kite::board::LED_PIN, kite::board::LED_ACTIVE_LOW);  ///< Host-link indicator.
 
-#ifdef KITE_BOARD_XIAO_NRF52840_SX1262
 /// The `board` info TLV of `ready`.
-constexpr const char *BOARD_NAME = kite::board::SX1262_BOARD_NAME;
-#else
-/// The `board` info TLV of `ready`.
-constexpr const char *BOARD_NAME = kite::board::NAME;
-#endif
+constexpr const char *BOARD_NAME = kite::board::BOARD_NAME;
 /// The `chip` of `ready`: the MCU that runs the firmware; each radio's chip is in its descriptor.
 constexpr ::bridle::Chip CHIP = kite::models::nrf52840::CHIP;
 
+/// The device capabilities of this build: `loader_entry` only when the loader runs in front of it (spec §3.3). Every
+/// board environment links behind the loader (platformio.ini), so the build says so (scripts/pio_layout.py).
+#ifdef KITE_BEHIND_LOADER
+constexpr uint32_t DEVICE_CAPS = kite::models::nrf52840::DEVICE_CAPS_BEHIND_LOADER;
+#else
+constexpr uint32_t DEVICE_CAPS = kite::models::nrf52840::DEVICE_CAPS;
+#endif
+
 /// What `ready` reports about this build.
 const kite::core::DeviceInfo DEVICE_INFO = {
-    KITE_FW_VERSION, BOARD_NAME, CHIP, kite::models::nrf52840::DEVICE_CAPS,
+    KITE_FW_VERSION, BOARD_NAME, CHIP, DEVICE_CAPS,
 #ifdef KITE_DEV
     true  // the development-only radio params
 #else

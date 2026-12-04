@@ -1,6 +1,6 @@
 /// @file nrf52840_802154_test.cpp
 /// @brief The nRF52840 model: descriptor, TX power rounding at every step boundary, register values
-/// for channels 11/20/26, and every RESETREAS bit.
+/// for channels 11/20/26.
 /// @ingroup kite_tests
 
 #include "models/nrf52840_802154.h"
@@ -62,6 +62,11 @@ TEST(Nrf52840Model, DeviceCapsAreBootloaderAndUsb) {
   EXPECT_EQ(CHIP, bridle::Chip::NRF52840);
 }
 
+TEST(Nrf52840Model, OnlyABuildBehindTheLoaderHasTheLoaderEntryCap) {
+  EXPECT_EQ(DEVICE_CAPS & bridle::device_caps::LOADER_ENTRY, 0u);
+  EXPECT_EQ(DEVICE_CAPS_BEHIND_LOADER, DEVICE_CAPS | bridle::device_caps::LOADER_ENTRY);
+}
+
 struct PowerCase {
   int requested;
   int8_t applied;
@@ -99,24 +104,6 @@ TEST(Nrf52840Model, FrequencyRegisterCountsMhzAbove2400) {
   EXPECT_EQ(frequency_register(ieee::channel_centre_hz(11)), 5);
   EXPECT_EQ(frequency_register(ieee::channel_centre_hz(20)), 50);
   EXPECT_EQ(frequency_register(ieee::channel_centre_hz(26)), 80);
-}
-
-TEST(Nrf52840Model, EveryResetreasBitMapsToItsCause) {
-  EXPECT_EQ(reset_cause_from_resetreas(0), bridle::ResetCause::POWER_ON);
-  EXPECT_EQ(reset_cause_from_resetreas(resetreas::RESETPIN), bridle::ResetCause::PIN);
-  EXPECT_EQ(reset_cause_from_resetreas(resetreas::DOG), bridle::ResetCause::WATCHDOG);
-  EXPECT_EQ(reset_cause_from_resetreas(resetreas::SREQ), bridle::ResetCause::SOFT);
-  EXPECT_EQ(reset_cause_from_resetreas(resetreas::LOCKUP), bridle::ResetCause::WATCHDOG);
-}
-
-TEST(Nrf52840Model, ResetreasBitsThatAreNotResetsReportPowerOn) {
-  EXPECT_EQ(reset_cause_from_resetreas(1u << 16), bridle::ResetCause::POWER_ON);  // wake from System OFF
-}
-
-TEST(Nrf52840Model, ResetreasPrioritisesWatchdogThenSoftThenPin) {
-  EXPECT_EQ(reset_cause_from_resetreas(resetreas::DOG | resetreas::SREQ | resetreas::RESETPIN),
-            bridle::ResetCause::WATCHDOG);
-  EXPECT_EQ(reset_cause_from_resetreas(resetreas::SREQ | resetreas::RESETPIN), bridle::ResetCause::SOFT);
 }
 
 TEST(Nrf52840Model, PlanTxKeepsAStartThatLeavesTimeToRamp) {

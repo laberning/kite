@@ -1,6 +1,6 @@
 # ADR 0006: Kite runs no hardware watchdog
 
-**Status:** Accepted · **Recorded:** 2026-10
+**Status:** Accepted, amended by [ADR 0018](0018-the-loader-serves-the-update-messages-and-never-hangs.md) (the loader, a second program on the board and the one that writes flash, runs no watchdog either) · **Recorded:** 2026-10
 
 ## Context
 

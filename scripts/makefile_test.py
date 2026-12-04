@@ -4,8 +4,12 @@
 """
 
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import combined_uf2  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
 
@@ -56,12 +60,38 @@ class FirmwareFlags(unittest.TestCase):
         self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n().stdout)
         self.assertNotIn("KITE_NRF_RSSI_SPIN", make_n("KITE_RSSI_PROBE=1").stdout)
 
-    def test_handover_builds_the_application_and_the_loader_and_merges_them(self):
-        result = subprocess.run(["make", "-n", "handover-uf2"], cwd=ROOT, capture_output=True, text=True, check=False)
+    def test_loader_uf2_builds_the_application_and_the_loader_and_merges_them(self):
+        result = subprocess.run(["make", "-n", "loader-uf2", "BOARD=xiao_nrf52840_sx1262"], cwd=ROOT,
+                                capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0)
-        self.assertIn("-e xiao_nrf52840_sx1262_handover", result.stdout)
-        self.assertIn("-e xiao_nrf52840_loader_handover", result.stdout)
-        self.assertIn("scripts/handover_uf2.py", result.stdout)
+        self.assertIn("-e xiao_nrf52840_sx1262 -e loader_xiao_nrf52840_sx1262", result.stdout)
+        self.assertIn("scripts/combined_uf2.py --board xiao_nrf52840_sx1262", result.stdout)
+        self.assertIn("build/loader/kite-loader-xiao_nrf52840_sx1262.uf2", result.stdout)
+
+    def test_uf2_gives_the_combined_image_because_an_application_alone_would_not_start(self):
+        result = subprocess.run(["make", "-n", "uf2", "BOARD=xiao_nrf52840", "UF2_DRIVE=/mnt/x"], cwd=ROOT,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("scripts/combined_uf2.py --board xiao_nrf52840", result.stdout)
+        self.assertIn('cp "build/loader/kite-loader-xiao_nrf52840.uf2" "/mnt/x/"', result.stdout)
+        self.assertNotIn("firmware.uf2", result.stdout)
+
+    def test_upload_builds_the_loader_first_because_the_image_it_sends_holds_it(self):
+        result = subprocess.run(["make", "-n", "upload", "BOARD=xiao_nrf52840"], cwd=ROOT, capture_output=True,
+                                text=True, check=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertLess(result.stdout.index("-e loader_xiao_nrf52840"), result.stdout.index("scripts/upload.sh"))
+
+    def test_upload_keeps_the_loader_image_where_the_upload_runs_clean_up_does_not_reach(self):
+        # The upload run has another PLATFORMIO_UPLOAD_PORT than the build of the loader, so PlatformIO cleans every
+        # build directory in it: the loader's hex must have been copied out of .pio/build by then.
+        result = subprocess.run(["make", "-n", "upload", "BOARD=xiao_nrf52840"], cwd=ROOT, capture_output=True,
+                                text=True, check=False)
+        kept = combined_uf2.loader_image_path(ROOT, "xiao_nrf52840").relative_to(ROOT)
+        self.assertIn(f"build/loader/{kept.name}", result.stdout)
+        self.assertLess(result.stdout.index(kept.name), result.stdout.index("scripts/upload.sh"))
+        self.assertNotIn(".pio", str(kept))
+        self.assertIn("loader_image_path", (ROOT / "scripts" / "pio_combined_dfu.py").read_text())
 
     def test_a_measuring_build_is_never_released(self):
         for variables in (["KITE_RSSI_PROBE=1"], ["KITE_RSSI_PROBE=1", "KITE_NRF_RSSI_SPIN=1"], ["KITE_DEV=1"]):
@@ -80,6 +110,18 @@ class Boards(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("-e xiao_nrf52840_sx1262", result.stdout)
         self.assertIn("-e xiao_nrf52840 ", result.stdout + " ")  # the plain board stays
+
+    def test_build_all_builds_every_boards_loader(self):
+        result = subprocess.run(["make", "-n", "build-all"], cwd=ROOT, capture_output=True, text=True, check=False)
+        for board in ("itsybitsy_nrf52840", "xiao_nrf52840", "xiao_nrf52840_sx1262", "feather_nrf52840"):
+            self.assertIn(f"-e loader_{board}", result.stdout)
+
+    def test_the_full_check_measures_the_loaders_against_their_reserve(self):
+        result = subprocess.run(["make", "-n", "loader-size"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("scripts/loader_size.py", result.stdout)
+        check = subprocess.run(["make", "-n", "check"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertIn("scripts/loader_size.py", check.stdout)
 
     def test_the_sx1262_board_is_its_own_platformio_environment_with_its_own_define(self):
         ini = (ROOT / "platformio.ini").read_text()

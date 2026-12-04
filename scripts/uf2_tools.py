@@ -1,6 +1,6 @@
 """Shared helpers for turning firmware images into UF2 files for the boards' UF2 bootloader.
 
-Used by the PlatformIO post-build step (`scripts/pio_uf2.py`) and by `scripts/handover_uf2.py`, so the nRF52840's family id and
+Used by the PlatformIO post-build step (`scripts/pio_uf2.py`) and by `scripts/combined_uf2.py`, so the nRF52840's family id and
 the reading of Intel HEX files live in one place.
 """
 

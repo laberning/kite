@@ -4,6 +4,8 @@
 
 #include "ports/nrf52840/spim_bus.h"
 
+#include <Arduino.h>
+
 #include "core/bounded_wait.h"
 #include "models/nrf52840_spim.h"
 #include "ports/nrf52840/peripherals.h"

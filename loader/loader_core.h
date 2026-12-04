@@ -71,11 +71,13 @@ class LoaderCore {
   LoaderCore(const LoaderIdentity &identity, const FlashLayout &layout, Flash &flash, bridle::ResetCause cause)
       : identity_(identity), layout_(layout), flash_(flash), cause_(cause) {}
 
-  /// True when the state page holds a complete record: the application in the application area was stored in full and
-  /// its hash matched.
+  /// True when the application is valid: the state page holds a complete record and the SHA-256 of the application area
+  /// as it reads now, over the record's length, is the record's. This is the hash of the whole stored image, taken
+  /// at every call (about 0.15 s for a 100 KB image at 64 MHz, at most about a second for the longest the layout
+  /// allows), so a boot, a `ready` and `loader_exit` all see the application as it is in flash.
   [[nodiscard]] bool application_valid() const;
 
-  /// The record of the valid application, when there is one.
+  /// The record of the valid application (see application_valid()), when there is one.
   [[nodiscard]] bool application(AppRecord &record) const;
 
   /// Encodes the loader's `ready` body for @p cmd_seq (0 for the boot `ready`) into @p out. @return its length, or 0
