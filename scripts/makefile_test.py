@@ -93,6 +93,23 @@ class FirmwareFlags(unittest.TestCase):
         self.assertNotIn(".pio", str(kept))
         self.assertIn("loader_image_path", (ROOT / "scripts" / "pio_combined_dfu.py").read_text())
 
+    def test_upload_uf2_builds_the_combined_uf2_and_copies_it_to_the_named_drive(self):
+        result = subprocess.run(["make", "-n", "upload-uf2", "BOARD=xiao_nrf52840", "UF2_DRIVE=/mnt/e"], cwd=ROOT,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertLess(result.stdout.index("scripts/combined_uf2.py"), result.stdout.index("scripts/upload_uf2.sh"))
+        self.assertIn('scripts/upload_uf2.sh "build/loader/kite-loader-xiao_nrf52840.uf2" "/mnt/e"', result.stdout)
+
+    def test_upload_uf2_without_a_drive_is_refused_before_anything_is_copied(self):
+        result = subprocess.run(["make", "upload-uf2", "-o", "loader-uf2", "BOARD=xiao_nrf52840"], cwd=ROOT,
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UF2_DRIVE", result.stderr)
+
+    def test_release_files_hands_the_converter_to_the_script_that_makes_both_files(self):
+        result = subprocess.run(["make", "-n", "release-files"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertIn("scripts/release_files.py --out build/release --uf2conv", result.stdout)
+
     def test_a_measuring_build_is_never_released(self):
         for variables in (["KITE_RSSI_PROBE=1"], ["KITE_RSSI_PROBE=1", "KITE_NRF_RSSI_SPIN=1"], ["KITE_DEV=1"]):
             result = subprocess.run(["make", "-n", "release-files", *variables], cwd=ROOT, capture_output=True,

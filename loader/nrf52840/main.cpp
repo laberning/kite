@@ -14,6 +14,7 @@
 #include "loader.h"
 #include "loader_clock.h"
 #include "loader_core.h"
+#include "loader_version.h"
 #include "models/nrf52840_reset.h"
 #include "nvmc_flash.h"
 #include "polled_uart.h"
@@ -22,10 +23,6 @@
 #include "start_rule.h"
 
 #include <nrf.h>
-
-#ifndef KITE_FW_VERSION
-#error "KITE_FW_VERSION is set by scripts/pio_version.py: build through platformio.ini"
-#endif
 
 #if defined(KITE_S140_V6)
 #define KITE_ACTIVE_LAYOUT kS140V6
@@ -50,7 +47,7 @@ constexpr Layout kLayout = KITE_ACTIVE_LAYOUT;
 constexpr uint16_t kMaxReplyMs = 2000;
 
 /// The `ready` of the loader on this board.
-constexpr LoaderIdentity kIdentity{KITE_FW_VERSION, board::BOARD_NAME, kMaxReplyMs};
+constexpr LoaderIdentity kIdentity{kLoaderVersion, board::BOARD_NAME, kMaxReplyMs};
 
 /// True when the first words of the application make it startable on this board.
 bool application_startable() { return is_startable(read_application_header(kLayout), kLayout); }

@@ -37,9 +37,10 @@ make build KITE_NRF_RSSI_SPIN=1 KITE_RSSI_PROBE=1  # a measuring build whose `ge
 make build KITE_RSSI_PROBE=1  # a build that logs how long each `get_rssi` reply took on its own clock (docs/testing.md, scripts/rssi_reply.py)
 make unit-test-probe  # the host tests with that measurement compiled in
 make unit-test-dev    # the host tests with the development measurements (KITE_DEV) compiled in
-make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port); uploads the loader, the state record and the application as one image (an application on its own would not start: the loader checks its hash against the record)
+make upload BOARD=…   # flash over USB (serial DFU; needs the board's serial port); uploads the loader, the state record and the application as one image (an application on its own would not start: the loader checks its hash against the record); the board can then take an update over the wires
+make upload-uf2 BOARD=… UF2_DRIVE=/mnt/e  # copy the combined UF2 to a mounted bootloader drive (double-tap reset first) and wait for the board to restart; the route a release installs by
 make uf2 BOARD=…      # make loader-uf2, then print the path of its .uf2 (UF2_DRIVE=/mnt/e also copies it)
-make release-files   # (refuses KITE_DEV, KITE_RSSI_PROBE and KITE_NRF_RSSI_SPIN builds) build-all, then build/release/: kite-<version>-<board>.uf2 per board, SHA256SUMS, release notes
+make release-files   # (refuses KITE_DEV, KITE_RSSI_PROBE and KITE_NRF_RSSI_SPIN builds) build-all, then build/release/: per board kite-<version>-<board>.uf2 (loader and Kite) and kite-<version>-<board>.image (Kite behind the Bridle image header), SHA256SUMS, release notes
 make logs BOARD=…     # serial monitor
 make fuzz-codec       # libFuzzer on the codec, FUZZ_TIME seconds (default 60), seeded from the vectors
 make fuzz-dispatcher  # libFuzzer on the whole core on the simulator (docs/testing.md)
@@ -84,8 +85,8 @@ rules (`99-platformio-udev.rules`, see the
 and membership of the `dialout` group.
 
 A UF2 file needs none of this: `make uf2 BOARD=<env>` prints the path of the combined UF2 of `make loader-uf2`; flash it as described in
-[Flashing](flashing.md#put-it-on-the-board), by double-tap reset and dragging the file onto the drive that appears in
-Windows Explorer.
+[Flashing](flashing.md#install-with-the-uf2), by double-tap reset and dragging the file onto the drive that appears in
+Windows Explorer, or with `make upload-uf2 UF2_DRIVE=<mounted drive>`.
 
 ## Firmware on the bench
 
@@ -190,8 +191,9 @@ The firmware runs no hardware watchdog: it would keep running into the bootloade
 ## Releases
 
 Pushing a tag `vX.Y.Z` releases Kite: the release workflow runs `make check`, then `make release-files
-RELEASE_TAG=vX.Y.Z`, and publishes a GitHub release with one `kite-X.Y.Z-<board>.uf2` per board, `SHA256SUMS` and
-notes that say which file is for which board. The firmware's version comes from `git describe`, so tag the commit
+RELEASE_TAG=vX.Y.Z`, and publishes a GitHub release with two files per board, `kite-X.Y.Z-<board>.uf2` (the loader and Kite, for the first install)
+and `kite-X.Y.Z-<board>.image` (Kite behind the Bridle image header, for the hub to send over the wires), `SHA256SUMS` and
+notes that say which file is for which board. Both files of a board hold the same build of Kite. The firmware's version comes from `git describe`, so tag the commit
 the release is built from; `RELEASE_TAG` refuses a build that reports any other version (a dirty tree, or a commit
 after the tag), and the workflow then publishes nothing.
 

@@ -1,4 +1,4 @@
-"""Self-test for scripts/release_files.py: python3 scripts/release_files_test.py"""
+"""Self-test for scripts/release_files.py: build/tools/venv/bin/python scripts/release_files_test.py"""
 
 import hashlib
 import io
@@ -6,51 +6,98 @@ import re
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
+from pathlib import Path
+
+from bridle import bridle
 
 sys.path.insert(0, str(Path(__file__).parent))
+import combined_uf2_test as uf2_fixtures  # noqa: E402
+import layout_header  # noqa: E402
+import loader_version  # noqa: E402
 import release_files as release  # noqa: E402
+import state_record  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
+BOARDS = ["feather_nrf52840", "xiao_nrf52840"]
+APP = {"feather_nrf52840": b"\x11" * 64, "xiao_nrf52840": b"\x22" * 96}
 
 
 class ReleaseFiles(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.build = Path(self.tmp.name) / "build"
-        self.out = Path(self.tmp.name) / "release"
-        for board in ("feather_nrf52840", "xiao_nrf52840"):
-            (self.build / board).mkdir(parents=True)
-            (self.build / board / "firmware.uf2").write_bytes(board.encode())
+        tmp = Path(self.tmp.name)
+        self.build = tmp / "build"
+        self.out = tmp / "release"
+        self.uf2conv = uf2_fixtures.CombinedUf2.converter(tmp)
+        for board in BOARDS:
+            layout = layout_header.layout_of(layout_header.softdevice_of((ROOT / "platformio.ini").read_text(), board))
+            for env, address, data in ((board, layout["app_origin"], APP[board]),
+                                       (f"loader_{board}", layout["loader_origin"], b"\x00" * 32)):
+                (self.build / env).mkdir(parents=True)
+                uf2_fixtures.write_hex(self.build / env / "firmware.hex", address, data)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_each_board_gets_its_named_file_and_its_hash(self):
-        written = release.write_release("0.6.0", ["feather_nrf52840", "xiao_nrf52840"], self.build, self.out, "0.6")
-        self.assertEqual([p.name for p in written], ["kite-0.6.0-feather_nrf52840.uf2", "kite-0.6.0-xiao_nrf52840.uf2"])
-        self.assertEqual(written[0].read_bytes(), b"feather_nrf52840")
+    def write(self, boards=BOARDS, version="0.11.0"):
+        return release.write_release(version, boards, self.build, self.out, (0, 11), self.uf2conv)
+
+    def test_each_board_gets_a_combined_uf2_and_an_application_image_and_both_are_hashed(self):
+        written = self.write()
+        self.assertEqual([p.name for p in written], ["kite-0.11.0-feather_nrf52840.uf2", "kite-0.11.0-feather_nrf52840.image",
+                                                     "kite-0.11.0-xiao_nrf52840.uf2", "kite-0.11.0-xiao_nrf52840.image"])
         sums = (self.out / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(sums[0], f"{hashlib.sha256(b'feather_nrf52840').hexdigest()}  kite-0.6.0-feather_nrf52840.uf2")
-        self.assertEqual(len(sums), 2)
+        self.assertEqual(sums, [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in written])
+
+    def test_the_image_is_the_application_behind_a_header_that_names_its_board_version_protocol_and_hash(self):
+        self.write()
+        header, body = bridle.read_image((self.out / "kite-0.11.0-xiao_nrf52840.image").read_bytes())
+        self.assertEqual(body, APP["xiao_nrf52840"])
+        self.assertEqual((header["board"], header["fw_version"]), ("xiao-nrf52840", "0.11.0"))
+        self.assertEqual((header["app_proto_major"], header["app_proto_minor"]), (0, 11))
+        self.assertEqual(header["sha256"], hashlib.sha256(APP["xiao_nrf52840"]).hexdigest())
+
+    def test_the_sx1262_board_is_named_by_its_own_board_name(self):
+        self.assertEqual(release.board_name(ROOT, "xiao_nrf52840_sx1262"), "xiao-nrf52840-sx1262")
+        self.assertEqual(release.board_name(ROOT, "itsybitsy_nrf52840"), "itsybitsy-nrf52840")
+
+    def test_the_uf2_and_the_image_carry_the_same_application_and_the_record_vouches_for_it(self):
+        self.write()
+        # The stand-in converter keeps its arguments on the first line, then the image it was given.
+        uf2 = (self.out / "kite-0.11.0-feather_nrf52840.uf2").read_bytes().split(b"\n", 1)[1]
+        layout = layout_header.layout_of("s140_v6")
+        _, body = bridle.read_image((self.out / "kite-0.11.0-feather_nrf52840.image").read_bytes())
+        self.assertEqual(uf2[layout["app_origin"] - layout["loader_origin"]:], body)
+        record = state_record.encode_record(len(body), 0, 11, "0.11.0", hashlib.sha256(body).digest())
+        at = layout["state_origin"] - layout["loader_origin"]
+        self.assertEqual(uf2[at:at + len(record)], record)
 
     def test_the_notes_name_every_file_the_protocol_and_the_version(self):
-        release.write_release("0.6.0", ["feather_nrf52840"], self.build, self.out, "0.6")
+        self.write(["feather_nrf52840"])
         text = (self.out / "release-notes.md").read_text()
-        self.assertIn("`kite-0.6.0-feather_nrf52840.uf2` | Adafruit Feather nRF52840 Express", text)
-        self.assertIn("protocol 0.6", text)
+        self.assertIn("`kite-0.11.0-feather_nrf52840.uf2` | `kite-0.11.0-feather_nrf52840.image`", text)
+        self.assertIn("Adafruit Feather nRF52840 Express", text)
+        self.assertIn("protocol 0.11", text)
         self.assertIn("1 Mbaud", text)
+        self.assertIn(f"update loader is version {loader_version.version()}", text)
 
-    def test_a_board_that_was_not_built_is_refused_and_nothing_is_written(self):
+    def test_a_board_or_loader_that_was_not_built_is_refused_and_nothing_is_written(self):
         with self.assertRaises(FileNotFoundError):
-            release.write_release("0.6.0", ["feather_nrf52840", "itsybitsy_nrf52840"], self.build, self.out, "0.6")
+            self.write(["feather_nrf52840", "itsybitsy_nrf52840"])
         self.assertFalse(self.out.exists())
+        (self.build / "loader_xiao_nrf52840" / "firmware.hex").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "loader_xiao_nrf52840"):
+            self.write()
+
+    def test_a_version_the_header_cannot_hold_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.write(version="0.11.0-dev.1234+g0123456789abcdef0123456789abcdef.dirty")
 
     def test_old_files_in_the_output_are_removed(self):
         self.out.mkdir()
         (self.out / "kite-0.5.0-feather_nrf52840.uf2").write_bytes(b"old")
-        release.write_release("0.6.0", ["feather_nrf52840"], self.build, self.out, "0.6")
+        self.write(["feather_nrf52840"])
         self.assertFalse((self.out / "kite-0.5.0-feather_nrf52840.uf2").exists())
 
 
@@ -91,7 +138,7 @@ class ReadingBounds(unittest.TestCase):
             with mock.patch.object(release, "DEADLINE_HEADER", header), \
                     mock.patch.object(release.pio_version, "describe", return_value="v0.6.0"), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                status = release.main(["--out", str(out), "--build-dir", str(build), "--expect-tag", "v0.6.0",
+                status = release.main(["--out", str(out), "--uf2conv", "unused", "--build-dir", str(build), "--expect-tag", "v0.6.0",
                                        "feather_nrf52840"])
             self.assertEqual(status, 1)
             self.assertIn("placeholders", stderr.getvalue())
@@ -106,7 +153,7 @@ class Boards(unittest.TestCase):
 
     def test_an_unknown_board_is_a_usage_error(self):
         with self.assertRaises(SystemExit):
-            release.main(["--out", "unused", "no_such_board"])
+            release.main(["--out", "unused", "--uf2conv", "unused", "no_such_board"])
 
 
 class Workflow(unittest.TestCase):

@@ -16,7 +16,7 @@ and the coverage report runs in `make check`.
 | Full-stack job | [`.github/workflows/fullstack.yml`](../.github/workflows/fullstack.yml), nightly | Home IO Control's own hub code, its Bridle driver and an emulated io device run against this repository's simulator, so a change here that breaks the hub (or the other way round) shows within a day; not part of `make check` |
 | Fuzzers | `make fuzz-codec`, `make fuzz-dispatcher` | Nothing crashes, and the oracles below hold, on random input |
 | Sanitizers | `make unit-test-asan` | The unit and simulator tests again under ASan and UBSan |
-| Script tests | [`scripts/*_test.py`](../scripts/), `make script-test` | The build, bench and documentation scripts: the firmware version from git, the wait for the bootloader's port, the upload retries, the Makefile's firmware flags, the bench tools, the session replay, the include-graph, link, prose and Doxygen checkers |
+| Script tests | [`scripts/*_test.py`](../scripts/), `make script-test` | The build, bench and documentation scripts: the firmware version from git, the wait for the bootloader's port, the upload retries, the copy of the UF2 to the bootloader drive, the release files (the combined UF2 and the application image checked against each other and against Bridle's image reader), the Makefile's firmware flags, the bench tools, the session replay, the include-graph, link, prose and Doxygen checkers |
 | Documentation gates | `make docs-link-check`, `make docs-prose-check`, `make doxygen-check` | Every link and anchor resolves; the pages and the sources name no git-excluded notes and no implementation plan; every file, type, member and function has its Doxygen comment |
 
 The full-stack job is the one place where another project drives `kite-sim`. Home IO Control's suite
@@ -72,6 +72,18 @@ at 1 Mbaud (1269 full-size `fw_data` frames, no retry), an update cut by a power
 completes on the next try, and an image for another board refused; on the ItsyBitsy (S140 v6) Kite starts behind the
 loader. Check L1 and the loader scenarios run on a board over the UART only
 ([On hardware](#on-hardware)).
+
+**The release files and the bootloader's CRC.** The host tests check the release files.
+[`release_files_test.py`](../scripts/release_files_test.py) builds a release from stand-in images and reads the application
+image back with Bridle's own reader (header fields, length, SHA-256), compares the application in the UF2 with the image's
+body and the state record in the UF2 with the record of that body, and checks that a board or loader that was not built, or
+a version longer than the header holds, refuses the release. An update over the wires assumes a bootloader that does not check
+a CRC of the installed image, and no host test can show that of a real bootloader. It rests on the public source: in
+Adafruit_nRF52_Bootloader's releases 0.5.0 to 0.11.0, `bootloader_app_is_valid()` (`bootloader.c`) compares a CRC over
+`bank_0_size` bytes with the settings at every start only when the stored CRC is not 0, and no update path stores one
+(`m_image_crc` in `dfu_single_bank.c`, and in `dfu_dual_bank.c` of 0.11.0, is set to 0 and never assigned; the UF2 write sets
+the status to zero). A board installed by `make upload` or by UF2 therefore takes an update over the UART and starts after a
+reset. Releases are cut with `make release-files`; run it after `make build-all`, and look at the notes it writes.
 
 ## What checks what
 

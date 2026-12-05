@@ -27,7 +27,7 @@ from a release, wire the board to the ESP32, and the rest happens in Home IO Con
 | Adafruit Feather nRF52840 Express | `feather_nrf52840` | Runs real blinds in a user's installation with Home IO Control; the conformance checks have not been run on it |
 | Seeed XIAO nRF52840 with the Wio-SX1262 | `xiao_nrf52840_sx1262` | 2.4 GHz as the XIAO. The extra 868 MHz radio is for testing and development only, not for use |
 
-The release files are named `kite-<version>-<image>.uf2`. [Boards](docs/boards.md) has the pins of each board.
+Each release has two files per board: `kite-<version>-<image>.uf2`, which installs the update loader and Kite together, and `kite-<version>-<image>.image`, Kite alone for updating a board over its UART wires. [Boards](docs/boards.md) has the pins of each board.
 
 ## Get it running
 

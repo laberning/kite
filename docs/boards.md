@@ -55,8 +55,15 @@ further up on the XIAO because its SoftDevice is one page larger
 | Kite | `0x2F000` | `0x30000` | up to `0xED000`, the end of the Arduino core's application area |
 
 The numbers are written once, in [`loader/layout.h`](../loader/layout.h). `make loader-uf2 BOARD=<image>` writes the
-UF2 that installs all three areas (the loader, the state record, Kite) in one drag onto the bootloader drive; the `.uf2`
-of an application environment alone holds Kite only and does not start: the loader starts an application only when the state record vouches for its hash.
+UF2 that installs all three areas (the loader, the state record, Kite) in one drag onto the bootloader drive, and a
+release's `.uf2` is that file; the `.uf2` of an application environment alone holds Kite only and does not start: the
+loader starts an application only when the state record vouches for its hash. The release's `.image` file is Kite alone
+behind Bridle's image header, with the `board` name of the board (`itsybitsy-nrf52840`,
+`xiao-nrf52840`, `xiao-nrf52840-sx1262`, `feather-nrf52840`): the loader refuses an image that names another board.
+
+An update over the wires assumes a bootloader that does not check a CRC of the installed image. The Adafruit bootloader can
+check one at every start, but its update paths store none, so the check is off on these boards
+([ADR 0019](adr/0019-the-release-carries-the-loader-and-an-update-assumes-no-crc-check.md)).
 
 ## XIAO with the Wio-SX1262
 

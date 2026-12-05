@@ -8,8 +8,8 @@ checked against it before anything is written. The UF2 covers everything from th
 application: the gap behind the loader and the state page are in it as erased flash, except for the state record,
 which names the application (its size, its SHA-256, its version and protocol), so the loader starts it at the first
 boot. Installing it also erases a state page that an earlier firmware may have left data in. The application's
-version is the one the build was given (scripts/pio_version.py); the release files (the application image with its
-header) are a different artefact.
+version is the one the build was given (scripts/pio_version.py). The release files (scripts/release_files.py) use build()
+for the UF2 and application_body() for the application image that the hub sends.
 """
 
 import argparse
@@ -42,6 +42,19 @@ def check_images(layout, loader_range, app_range):
         raise ValueError(f"the application starts at {app_first:#x}, not {layout['app_origin']:#x}")
     if app_end > layout["flash_end"]:
         raise ValueError(f"the application ends at {app_end:#x}, past the flash it may use ({layout['flash_end']:#x})")
+
+
+def application_body(layout, app_hex):
+    """The application as the loader stores it: the bytes of @p app_hex, which start at the layout's application origin
+    and end below the bootloader. This is the body of the application image the hub sends (its header is Bridle's,
+    `bridle.build_image()`), and exactly the bytes the combined UF2 holds at the application origin. Raises
+    ValueError when the image is not where the layout says."""
+    base, body = uf2_tools.merged_image([app_hex])
+    if base != layout["app_origin"]:
+        raise ValueError(f"the application starts at {base:#x}, not {layout['app_origin']:#x}")
+    if base + len(body) > layout["flash_end"]:
+        raise ValueError(f"the application ends at {base + len(body):#x}, past the flash it may use ({layout['flash_end']:#x})")
+    return body
 
 
 def combined_image(layout, loader_hex, app_hex, version, proto):

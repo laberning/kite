@@ -71,11 +71,13 @@ script-test: tools
 	@python3 scripts/pio_upload_wait_test.py
 	@python3 scripts/upload_test.py
 	@python3 scripts/makefile_test.py
-	@python3 scripts/release_files_test.py
+	@$(PY) scripts/release_files_test.py
+	@python3 scripts/upload_uf2_test.py
 	@$(PY) scripts/combined_uf2_test.py
 	@$(PY) scripts/state_record_test.py
 	@python3 scripts/layout_header_test.py
 	@python3 scripts/loader_size_test.py
+	@python3 scripts/loader_version_test.py
 	@$(PY) scripts/bench_test.py
 	@$(PY) scripts/bench868_test.py
 	@$(PY) scripts/rssi_reply_test.py
@@ -306,8 +308,9 @@ upload:
 	cp .pio/build/loader_$(BOARD)/firmware.hex build/loader/loader_$(BOARD).hex
 	$(FIRMWARE_ENV) scripts/upload.sh $(BOARD)
 
-# The files of a release under build/release/: one kite-<version>-<board>.uf2 per board, SHA256SUMS and the
-# release notes. RELEASE_TAG=vX.Y.Z refuses a build whose version is not that tag's (the release workflow sets it).
+# The files of a release under build/release/: per board kite-<version>-<board>.uf2 (loader and Kite, the first install)
+# and kite-<version>-<board>.image (Kite behind the Bridle image header, what a host sends to update over the wires),
+# SHA256SUMS and the release notes. RELEASE_TAG=vX.Y.Z refuses a build whose version is not that tag's (the release workflow sets it).
 RELEASE_TAG ?=
 # A measuring or development build (KITE_RSSI_PROBE, KITE_NRF_RSSI_SPIN, KITE_DEV: the handler-duration measurements
 # are in it) is never a release: make refuses before it builds one.
@@ -316,8 +319,9 @@ ifneq ($(strip $(KITE_RSSI_PROBE)$(KITE_NRF_RSSI_SPIN)$(KITE_DEV)),)
 $(error release-files: KITE_RSSI_PROBE, KITE_NRF_RSSI_SPIN and KITE_DEV are for measuring builds and never released)
 endif
 endif
-release-files: build-all
-	python3 scripts/release_files.py --out build/release $(if $(RELEASE_TAG),--expect-tag $(RELEASE_TAG)) $(BOARDS)
+release-files: tools build-all
+	$(PY) scripts/release_files.py --out build/release --uf2conv $(PIO_PACKAGES)/framework-arduinoadafruitnrf52/tools/uf2conv/uf2conv.py \
+	  $(if $(RELEASE_TAG),--expect-tag $(RELEASE_TAG)) $(BOARDS)
 
 # One .uf2 for BOARD that installs the loader, the record of the application and the application (scripts/combined_uf2.py),
 # under build/loader/. Flash it by hand to a board in its bootloader (double-tap reset, drag the file onto the drive). The
@@ -338,6 +342,13 @@ uf2: loader-uf2
 	@echo "$(UF2_FILE)"
 	@if [ -n "$(UF2_DRIVE)" ]; then cp "$(UF2_FILE)" "$(UF2_DRIVE)/" && echo "copied to $(UF2_DRIVE)"; fi
 
+# The combined .uf2 onto a board in its bootloader, the route a release installs by. It installs the same three parts as
+# `make upload`, and neither route stores a CRC for the bootloader to check (ADR 0019). UF2_DRIVE is the mounted
+# bootloader drive (double-tap reset first; the gesture stays yours). The script waits until the board has taken the file and restarted.
+upload-uf2: loader-uf2
+	@test -n "$(UF2_DRIVE)" || { echo "upload-uf2: name the mounted bootloader drive: make upload-uf2 BOARD=$(BOARD) UF2_DRIVE=/mnt/e" >&2; exit 1; }
+	scripts/upload_uf2.sh "$(UF2_FILE)" "$(UF2_DRIVE)"
+
 logs:
 	scripts/pio.sh device monitor -e $(BOARD)
 
@@ -352,5 +363,5 @@ check: lint test build-all loader-size conformance-sim session-replay
 test-unit: unit-test
 
 .PHONY: sim conformance-sim session-replay coverage clean-sim tools clean-tools bridle-check format format-check yamllint clang-tidy include-graph script-test docs-link-check \
-	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all build-loaders loader-size release-files upload uf2 loader-uf2 logs lint \
+	docs-prose-check doxygen-check host-run unit-test unit-test-asan unit-test-probe unit-test-dev clean-host fuzz-codec fuzz-dispatcher build build-all build-loaders loader-size release-files upload upload-uf2 uf2 loader-uf2 logs lint \
 	test check test-unit
