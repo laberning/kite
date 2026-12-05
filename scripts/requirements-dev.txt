@@ -1,3 +1,3 @@
 # Dev tools for the scripts and the conformance run: the Bridle wheel (pinned by scripts/bridle-update.sh,
 # which keeps the other lines), which brings its direct dependencies (pinned).
-bridle-protocol @ https://github.com/laberning/bridle/releases/download/bridle-v0.11.0/bridle_protocol-0.11.0-py3-none-any.whl#sha256=d18e64c4c6203b236477bdbbba57fc7ae03812e928ee815f37ef8d06bc2ee86c
+bridle-protocol @ https://github.com/laberning/bridle/releases/download/bridle-v0.11.0/bridle_protocol-0.11.0-py3-none-any.whl#sha256=a35743db9a0110daa13812dcd39c91a24ed436d0abee563d2b54828ca8f601da
