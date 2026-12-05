@@ -42,7 +42,8 @@ constexpr char SIM_APPLICATION[] = "kite-sim: the simulated application";
 
 }  // namespace
 
-SimDevice::SimDevice() : flash_(STATE_ORIGIN, 1 + APP_PAGES) {
+SimDevice::SimDevice(bool loader_serves_uart) : flash_(STATE_ORIGIN, 1 + APP_PAGES) {
+  links_[0].set_serves_loader(loader_serves_uart);
   provision_application_();
   clock_.set_after_event([this] {
     poll();

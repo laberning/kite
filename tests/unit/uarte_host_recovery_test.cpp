@@ -60,7 +60,7 @@ class UarteModelLink : public kite::hal::LinkHal {
 /// Records the `seq` of every command it is given and answers none.
 class Recorder : public CommandHandler {
  public:
-  void handle_command(const kite::codec::Message &m) override { seqs.push_back(m.seq); }
+  void handle_command(const kite::codec::Message &m, bool /*loader_served*/) override { seqs.push_back(m.seq); }
   void reset_protocol_state(bool) override {}
   [[nodiscard]] bool ready_for_command() const override { return true; }
   std::vector<uint8_t> seqs;  ///< `seq` of every command handled.

@@ -96,4 +96,18 @@ template<class Fields> bool decode_body(const Wire &w, Fields &out) {
   return codec::decode(w.body.data(), w.body.size(), out);
 }
 
+/// The value bytes of the info TLV @p id in the `ready` @p w, or empty when it has none (or @p w is no `ready`).
+inline std::vector<uint8_t> ready_info(const Wire &w, bridle::InfoId id) {
+  codec::Ready ready;
+  if (!decode_body(w, ready))
+    return {};
+  size_t offset = 0;
+  codec::Tlv tlv;
+  while (ready.info.next(offset, tlv)) {
+    if (tlv.id == static_cast<uint8_t>(id))
+      return std::vector<uint8_t>(tlv.value, tlv.value + tlv.len);
+  }
+  return {};
+}
+
 }  // namespace kite::test

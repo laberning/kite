@@ -24,8 +24,10 @@ class CommandHandler {
   /// Handles one valid command frame. Called outside any critical section: the handler enters the
   /// sections it needs (ADR 0005) and keeps each short, so a command made of many steps does not hold
   /// the interrupts for the sum of them. Never blocks. @p message views into the deframer and is valid
-  /// only during the call.
-  virtual void handle_command(const codec::Message &message) = 0;
+  /// only during the call. @p loader_served says whether the loader serves the link the command came on
+  /// (hal::LinkHal::serves_loader()): what the `ready` that answers a `hello` states as `loader_link`, and
+  /// whether `enter_loader` may reboot (ADR 0020).
+  virtual void handle_command(const codec::Message &message, bool loader_served) = 0;
   /// True when the handler can take the next command now. A command that cannot be answered at once (a `get_rssi`
   /// that waits for its reading) makes it false until it is answered, so no later reply overtakes it (spec §2.2).
   [[nodiscard]] virtual bool ready_for_command() const = 0;
@@ -33,6 +35,16 @@ class CommandHandler {
   /// (@p takeover true). Takes the protocol state back to a boot's, as Dispatcher::reset_protocol_state()
   /// describes. Called outside any critical section, before the `hello` of a takeover is handled.
   virtual void reset_protocol_state(bool takeover) = 0;
+};
+
+/// @brief Builds the `ready` of a boot, for each link on its own (spec §4 `loader_link`).
+class ReadySource {
+ public:
+  virtual ~ReadySource() = default;
+  /// Encodes the `ready` body for @p cmd_seq (0 for the unsolicited boot `ready`) into @p out, as it goes out on a link
+  /// whose loader is served or not (@p loader_served, hal::LinkHal::serves_loader()).
+  /// @return the body length; 0 if it does not fit.
+  virtual size_t build_ready(uint8_t cmd_seq, bool loader_served, uint8_t *out, size_t capacity) = 0;
 };
 
 /// @brief Up to two byte-stream links (UART and USB CDC-ACM) and the rules that make one of them
@@ -87,9 +99,9 @@ class HostLinks {
   uint8_t add_link(hal::LinkHal &link);
 
   /// Stages the unsolicited `ready` (message counter 0) on every link, as the first message after a
-  /// boot (spec §2.1). Call it once per boot, before anything is written to a link. @p body is the
-  /// encoded `ready` body.
-  void send_boot_ready(const uint8_t *body, size_t len);
+  /// boot (spec §2.1). Each link gets the `ready` @p source builds for it, because the `ready` describes the link it
+  /// goes out on (spec §3.3). Call it once per boot, before anything is written to a link.
+  void send_boot_ready(ReadySource &source);
 
   /// Reads what the links have, deframes it, and passes each command from the host link to
   /// @p handler. Answers commands on the other link itself.
@@ -118,16 +130,18 @@ class HostLinks {
 
   /// One link with its deframer and its staged outgoing frame.
   struct Port {
-    hal::LinkHal *link{nullptr};     ///< The byte stream.
-    codec::Deframer deframer;        ///< Splits the incoming stream into frames.
-    uint8_t in[IN_CHUNK]{};          ///< Bytes read from the link and not yet fed to the deframer.
-    size_t in_len{0};                ///< Bytes in @ref in.
-    size_t in_pos{0};                ///< Next byte of @ref in to feed.
-    bool pending{false};             ///< A complete message waits in the deframer for the backpressure gate.
-    uint8_t event_seq{0};            ///< Event counter of the next message written (spec §2.2).
-    uint8_t out[codec::MAX_WIRE]{};  ///< The frame being written.
-    size_t out_len{0};               ///< Bytes in @ref out; 0 when nothing is staged.
-    size_t out_pos{0};               ///< Bytes of @ref out the link has accepted.
+    hal::LinkHal *link{nullptr};            ///< The byte stream.
+    codec::Deframer deframer;               ///< Splits the incoming stream into frames.
+    uint8_t in[IN_CHUNK]{};                 ///< Bytes read from the link and not yet fed to the deframer.
+    size_t in_len{0};                       ///< Bytes in @ref in.
+    size_t in_pos{0};                       ///< Next byte of @ref in to feed.
+    bool pending{false};                    ///< A complete message waits in the deframer for the backpressure gate.
+    uint8_t event_seq{0};                   ///< Event counter of the next message written (spec §2.2).
+    uint8_t out[codec::MAX_WIRE]{};         ///< The frame being written.
+    size_t out_len{0};                      ///< Bytes in @ref out; 0 when nothing is staged.
+    size_t out_pos{0};                      ///< Bytes of @ref out the link has accepted.
+    uint8_t boot_ready[codec::MAX_BODY]{};  ///< The body of this link's boot `ready`, for staging it again.
+    size_t boot_ready_len{0};               ///< Bytes in @ref boot_ready; 0 before send_boot_ready().
   };
 
   /// Frames a message with the port's next message counter into its staging buffer. The port has none staged.
@@ -147,17 +161,15 @@ class HostLinks {
   /// Notes the silence of the host link: sets @ref expired_ once it lasts CLAIM_EXPIRY_MS.
   void check_expiry_();
 
-  EventQueue &queue_;                      ///< Where events come from and replies wait.
-  Stats &stats_;                           ///< Counts invalid link frames and lost input.
-  hal::PlatformHal &platform_;             ///< For the critical sections.
-  Port ports_[MAX_LINKS];                  ///< The added links.
-  size_t port_count_{0};                   ///< Links added.
-  uint8_t host_{NO_LINK};                  ///< The host link, once chosen.
-  bool released_{false};                   ///< The host link was released: only a `hello` takes the claim.
-  bool expired_{false};                    ///< The host link has been silent for CLAIM_EXPIRY_MS.
-  uint32_t last_command_ms_{0};            ///< `uptime_ms()` when the host link last sent a valid command.
-  uint8_t boot_ready_[codec::MAX_BODY]{};  ///< The body of the boot `ready`, for staging it again.
-  size_t boot_ready_len_{0};               ///< Bytes in @ref boot_ready_; 0 before send_boot_ready().
+  EventQueue &queue_;            ///< Where events come from and replies wait.
+  Stats &stats_;                 ///< Counts invalid link frames and lost input.
+  hal::PlatformHal &platform_;   ///< For the critical sections.
+  Port ports_[MAX_LINKS];        ///< The added links.
+  size_t port_count_{0};         ///< Links added.
+  uint8_t host_{NO_LINK};        ///< The host link, once chosen.
+  bool released_{false};         ///< The host link was released: only a `hello` takes the claim.
+  bool expired_{false};          ///< The host link has been silent for CLAIM_EXPIRY_MS.
+  uint32_t last_command_ms_{0};  ///< `uptime_ms()` when the host link last sent a valid command.
 };
 
 }  // namespace kite::core

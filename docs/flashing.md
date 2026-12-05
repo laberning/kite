@@ -64,6 +64,8 @@ enter the loader with `enter_loader`, the loader checks the file's header agains
 checks its SHA-256, and starts it only when it matches. The loader takes only the image of its own board. After the
 update the board runs the new firmware; restart the ESP32 so that it starts the conversation again.
 
+The update runs over the UART only. Kite refuses `enter_loader` over USB with `error(unsupported)` and keeps running, because the loader has no USB port: a board is never left without its USB serial port by a host that asks for the loader there ([ADR 0020](adr/0020-kite-states-per-link-whether-the-loader-serves-it.md)).
+
 Without a host that does this, update the way you installed: drag the new `.uf2` onto the bootloader drive. That
 replaces the loader as well, which is harmless.
 

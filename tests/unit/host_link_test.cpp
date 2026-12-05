@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 namespace {
 
 using namespace kite::core;
@@ -28,7 +30,8 @@ constexpr uint8_t RX = static_cast<uint8_t>(MsgType::RX_FRAME);
 class Recorder : public CommandHandler {
  public:
   explicit Recorder(EventQueue &queue, FakePlatform &platform) : queue_(queue), platform_(platform) {}
-  void handle_command(const codec::Message &m) override {
+  void handle_command(const codec::Message &m, bool loader_served) override {
+    loader_served_.push_back(loader_served);
     seqs.push_back(m.seq);
     types.push_back(m.msg_type);
     depth_at_call = platform_.critical_depth_;
@@ -42,17 +45,41 @@ class Recorder : public CommandHandler {
   bool ready{true};           ///< What ready_for_command() answers: false while a command of the handler is unanswered.
   std::vector<bool> resets;   ///< The `takeover` argument of every reset_protocol_state() call.
   std::vector<uint8_t> seqs;  ///< `seq` of every command handled.
-  std::vector<uint8_t> types;  ///< `msg_type` of every command handled.
-  uint32_t depth_at_call{0};   ///< Critical-section depth during the last call.
-  int replies{1};              ///< Replies queued per command.
+  std::vector<uint8_t> types;        ///< `msg_type` of every command handled.
+  std::vector<bool> loader_served_;  ///< The `loader_served` argument of every command handled.
+  uint32_t depth_at_call{0};         ///< Critical-section depth during the last call.
+  int replies{1};                    ///< Replies queued per command.
 
  private:
   EventQueue &queue_;
   FakePlatform &platform_;
 };
 
+/// A boot `ready` of a fixed body, as built for each link: it records which links had their loader served.
+class FixedReady : public ReadySource {
+ public:
+  size_t build_ready(uint8_t /*cmd_seq*/, bool loader_served, uint8_t *out, size_t capacity) override {
+    served.push_back(loader_served);
+    const size_t n = body.size() < capacity ? body.size() : capacity;
+    std::copy(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(n), out);
+    // The body ends with the link's `loader_link`, so a test can tell which link a staged `ready` was built for.
+    if (n != 0 && marks_link)
+      out[n - 1] = loader_served ? 1 : 0;
+    return n;
+  }
+  std::vector<uint8_t> body;  ///< What every link gets.
+  bool marks_link{false};     ///< The last byte of the body is replaced by 1 or 0: the link's `loader_served`.
+  std::vector<bool> served;   ///< The `loader_served` argument of every build_ready() call, in call order.
+};
+
 class HostLinksTest : public ::testing::Test {
  protected:
+  /// Stages the boot `ready` with @p body on every link.
+  void boot_ready(const uint8_t *body, size_t len) {
+    ready_source.body.assign(body, body + len);
+    links.send_boot_ready(ready_source);
+  }
+  FixedReady ready_source;
   Stats stats;
   EventQueue queue{stats};
   FakePlatform platform;
@@ -81,7 +108,7 @@ TEST_F(HostLinksTest, ASecondLinkBeyondTheMaximumIsRefused) {
 
 TEST_F(HostLinksTest, BootReadyGoesToEveryLinkWithCounterZero) {
   const uint8_t body[2] = {0, 0};
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   links.pump_tx();
   for (FakeLink *link : {&uart, &usb}) {
     const auto messages = read_messages(link->from_core_);
@@ -91,9 +118,52 @@ TEST_F(HostLinksTest, BootReadyGoesToEveryLinkWithCounterZero) {
   }
 }
 
+TEST_F(HostLinksTest, EachLinkGetsItsOwnBootReadyBuiltForWhetherItsLoaderIsServed) {
+  uart.set_serves_loader(true);  // usb keeps the default: no loader there
+  ready_source.marks_link = true;
+  const uint8_t body[2] = {7, 0};
+  boot_ready(body, sizeof(body));
+  links.pump_tx();
+  EXPECT_EQ(ready_source.served, (std::vector<bool>{true, false}));  // in link order
+  const auto on_uart = read_messages(uart.from_core_);
+  const auto on_usb = read_messages(usb.from_core_);
+  ASSERT_EQ(on_uart.size(), 1U);
+  ASSERT_EQ(on_usb.size(), 1U);
+  EXPECT_EQ(on_uart[0].body, (std::vector<uint8_t>{7, 1}));
+  EXPECT_EQ(on_usb[0].body, (std::vector<uint8_t>{7, 0}));
+}
+
+TEST_F(HostLinksTest, AReopenedLinkGetsAgainTheBootReadyBuiltForItsOwnLink) {
+  uart.set_serves_loader(true);
+  ready_source.marks_link = true;
+  const uint8_t body[2] = {7, 0};
+  boot_ready(body, sizeof(body));
+  links.pump_tx();
+  uart.from_core_.clear();
+  usb.from_core_.clear();
+  uart.host_opens();
+  usb.host_opens();
+  links.pump_tx();
+  EXPECT_EQ(read_messages(uart.from_core_).at(0).body, (std::vector<uint8_t>{7, 1}));
+  EXPECT_EQ(read_messages(usb.from_core_).at(0).body, (std::vector<uint8_t>{7, 0}));
+}
+
+TEST_F(HostLinksTest, ACommandIsHandedOverWithWhetherTheLoaderServesTheLinkItCameOn) {
+  uart.set_serves_loader(true);
+  uart.inject(hello(1));
+  pass();
+  EXPECT_EQ(handler.loader_served_, (std::vector<bool>{true}));
+  usb.host_closes();  // not the host link: nothing released
+  uart.host_closes();
+  pass();  // the UART's host closed: the claim is free for any hello
+  usb.inject(hello(2));
+  pass();
+  EXPECT_EQ(handler.loader_served_, (std::vector<bool>{true, false}));
+}
+
 TEST_F(HostLinksTest, AHostThatOpensALinkAfterTheBootGetsTheBootReadyAgainWithCounterZero) {
   const uint8_t body[2] = {1, 2};
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   links.pump_tx();
   usb.from_core_.clear();  // the first one was written before anybody listened, and is gone
   usb.host_opens();
@@ -107,7 +177,7 @@ TEST_F(HostLinksTest, AHostThatOpensALinkAfterTheBootGetsTheBootReadyAgainWithCo
 
 TEST_F(HostLinksTest, ASecondOpenGivesAnotherBootReadyWhileNoHostHasSpoken) {
   const uint8_t body[2] = {0, 0};
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   links.pump_tx();
   usb.host_opens();
   links.pump_tx();
@@ -121,7 +191,7 @@ TEST_F(HostLinksTest, ASecondOpenGivesAnotherBootReadyWhileNoHostHasSpoken) {
 
 TEST_F(HostLinksTest, OpeningALinkAfterAHostWasChosenStagesNothing) {
   const uint8_t body[2] = {0, 0};
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   uart.inject(hello(1));
   pass();  // the UART is the host link
   usb.from_core_.clear();
@@ -133,7 +203,7 @@ TEST_F(HostLinksTest, OpeningALinkAfterAHostWasChosenStagesNothing) {
 TEST_F(HostLinksTest, ABootReadyThatIsPartlyWrittenIsNotReplaced) {
   const uint8_t body[2] = {0, 0};
   usb.set_write_budget(3);  // the frame goes out in pieces
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   links.pump_tx();
   const size_t written = usb.from_core_.size();
   ASSERT_GT(written, 0U);
@@ -147,7 +217,7 @@ TEST_F(HostLinksTest, ABootReadyThatIsPartlyWrittenIsNotReplaced) {
 
 TEST_F(HostLinksTest, ALinkThatNeverReportsAnOpenIsNotRestaged) {
   const uint8_t body[2] = {0, 0};
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   links.pump_tx();
   uart.from_core_.clear();
   links.pump_tx();
@@ -226,7 +296,7 @@ TEST_F(HostLinksTest, TheOtherLinkGetsNoEvents) {
 
 TEST_F(HostLinksTest, TheEventCounterStartsAtZeroAndWrapsAt256) {
   const uint8_t ready_body[1] = {0};
-  links.send_boot_ready(ready_body, 1);
+  boot_ready(ready_body, 1);
   uart.inject(hello(1));
   handler.replies = 0;
   pass();
@@ -420,7 +490,7 @@ TEST_F(HostLinksTest, LinkInUseWaitsForAStagedFrameToLeave) {
   const uint8_t body[1] = {0};
   uart.set_write_budget(0);
   usb.set_write_budget(0);
-  links.send_boot_ready(body, 1);  // staged on both, not yet accepted
+  boot_ready(body, 1);  // staged on both, not yet accepted
   uart.inject(hello(1));
   handler.replies = 0;
   pass();  // uart becomes the host link
@@ -494,7 +564,7 @@ TEST_F(HostLinksTest, TheReopenedUsbPortTakesTheReleasedClaimWithAHello) {
 
 TEST_F(HostLinksTest, AReleasedClaimIsNotOfferedTheBootReadyAgainOnAReopen) {
   const uint8_t body[2] = {0, 0};
-  links.send_boot_ready(body, sizeof(body));
+  boot_ready(body, sizeof(body));
   links.pump_tx();
   usb.inject(hello(1));
   pass();
@@ -536,7 +606,7 @@ TEST_F(HostLinksTest, AfterTheExpiryACommandOtherThanHelloIsRefusedOnTheOtherLin
 
 TEST_F(HostLinksTest, AHelloOnTheOtherLinkTakesAnExpiredClaimAndRestartsItsCounter) {
   const uint8_t ready_body[1] = {0};
-  links.send_boot_ready(ready_body, 1);
+  boot_ready(ready_body, 1);
   uart.inject(hello(1));
   pass();
   usb.from_core_.clear();

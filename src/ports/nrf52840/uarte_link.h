@@ -95,6 +95,8 @@ class UarteLink final : public hal::LinkHal {
   size_t write(const uint8_t *data, size_t length) override;
   [[nodiscard]] bool tx_idle() const override;
   uint32_t take_rx_lost() override;
+  /// True: the loader answers on UARTE1 with the same pins and baud rate as the application (ADR 0018).
+  [[nodiscard]] bool serves_loader() const override { return true; }
 
   /// Bytes the receiver could not keep since begin(): ring overflow and bytes the UARTE counted but never stored.
   [[nodiscard]] uint32_t rx_lost() const { return rx_.lost(); }

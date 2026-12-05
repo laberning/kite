@@ -1,6 +1,6 @@
 # ADR 0018: The loader serves the update messages and never hangs
 
-**Status:** Accepted, amends [ADR 0006](0006-no-hardware-watchdog.md) (the loader is a second program on the board; it runs no watchdog either, and it is the one that writes flash); amended by [ADR 0019](0019-the-release-carries-the-loader-and-an-update-assumes-no-crc-check.md) (the loader's `fw_version` is its own) · **Recorded:** 2026-12
+**Status:** Accepted, amends [ADR 0006](0006-no-hardware-watchdog.md) (the loader is a second program on the board; it runs no watchdog either, and it is the one that writes flash); amended by [ADR 0019](0019-the-release-carries-the-loader-and-an-update-assumes-no-crc-check.md) (the loader's `fw_version` is its own) and by [ADR 0020](0020-kite-states-per-link-whether-the-loader-serves-it.md) (the application states per link whether the loader serves it) · **Recorded:** 2026-12
 
 ## Context
 

@@ -24,11 +24,7 @@ uint8_t KiteCore::add_radio(hal::RadioHal &radio) {
 
 uint8_t KiteCore::add_link(hal::LinkHal &link) { return links_.add_link(link); }
 
-void KiteCore::start() {
-  uint8_t body[MAX_EVENT_BODY];
-  const size_t len = dispatcher_.build_ready(0, body, sizeof(body));
-  links_.send_boot_ready(body, len);
-}
+void KiteCore::start() { links_.send_boot_ready(dispatcher_); }
 
 void KiteCore::poll() {
   if (RssiProbe::ENABLED)

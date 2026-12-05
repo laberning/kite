@@ -9,7 +9,6 @@
 #include "core/critical_section.h"
 
 #include <algorithm>
-#include <cstring>
 
 namespace kite::core {
 
@@ -32,13 +31,12 @@ void HostLinks::flush(Port &port) {
     port.out_len = port.out_pos = 0;
 }
 
-void HostLinks::send_boot_ready(const uint8_t *body, size_t len) {
-  boot_ready_len_ = len < sizeof(boot_ready_) ? len : sizeof(boot_ready_);
-  std::memcpy(boot_ready_, body, boot_ready_len_);
+void HostLinks::send_boot_ready(ReadySource &source) {
   for (size_t i = 0; i < port_count_; i++) {
     Port &port = ports_[i];
+    port.boot_ready_len = source.build_ready(0, port.link->serves_loader(), port.boot_ready, sizeof(port.boot_ready));
     port.event_seq = 0;
-    stage(port, static_cast<uint8_t>(bridle::MsgType::READY), body, len);
+    stage(port, static_cast<uint8_t>(bridle::MsgType::READY), port.boot_ready, port.boot_ready_len);
   }
 }
 
@@ -92,7 +90,8 @@ bool HostLinks::dispatch_(size_t index, CommandHandler &handler) {
   host_ = static_cast<uint8_t>(index);
   expired_ = false;
   last_command_ms_ = platform_.uptime_ms();
-  handler.handle_command(port.deframer.message());  // takes the critical sections it needs itself
+  // The handler takes the critical sections it needs itself.
+  handler.handle_command(port.deframer.message(), port.link->serves_loader());
   return true;
 }
 
@@ -156,9 +155,9 @@ uint32_t HostLinks::tx_withhold_max_ms() const {
 void HostLinks::pump_tx() {
   for (size_t index = 0; index < port_count_; index++) {
     Port &port = ports_[index];
-    if (port.link->take_opened() && host_ == NO_LINK && !released_ && boot_ready_len_ != 0 && port.out_pos == 0) {
+    if (port.link->take_opened() && host_ == NO_LINK && !released_ && port.boot_ready_len != 0 && port.out_pos == 0) {
       port.event_seq = 0;  // nothing else was ever sent here: this is the first message again
-      stage(port, static_cast<uint8_t>(bridle::MsgType::READY), boot_ready_, boot_ready_len_);
+      stage(port, static_cast<uint8_t>(bridle::MsgType::READY), port.boot_ready, port.boot_ready_len);
     }
     flush(port);
     while (port.out_len == 0 && host_ == index) {

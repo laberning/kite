@@ -2,11 +2,12 @@
 /// @brief `kite-sim`: the simulated co-processor as a program the conformance runner drives
 /// over the control channel of spec §11.1.
 ///
-///     kite-sim --control-fd-in N --control-fd-out M [--link2-fd-in K] [--trace FILE]
+///     kite-sim --control-fd-in N --control-fd-out M [--link2-fd-in K] [--trace FILE] [--loader-links uart|none]
 ///
 /// The runner opens the pipes. Bridle messages to the co-processor arrive on stdin (link 0) and on
 /// K (link 1); what it writes comes back on M as stamped `frame` lines. FILE receives every message
-/// of link 0 in the trace format of spec §12.1.
+/// of link 0 in the trace format of spec §12.1. The loader serves link 0 (`--loader-links uart`, the default) or no
+/// link (`none`), in which case a run over link 0 meets what a run over the USB port of a board meets.
 /// @ingroup kite_sim
 
 #include "sim/control.h"
@@ -33,10 +34,11 @@ constexpr int NO_FD = -1;
 
 /// What the command line asked for.
 struct Options {
-  int control_in{NO_FD};   ///< Requests are read from this descriptor.
-  int control_out{NO_FD};  ///< Replies are written to this descriptor.
-  int link2_in{NO_FD};     ///< Bytes for link 1 arrive on this descriptor, if any.
-  std::string trace;       ///< Trace file, or empty.
+  int control_in{NO_FD};      ///< Requests are read from this descriptor.
+  int control_out{NO_FD};     ///< Replies are written to this descriptor.
+  int link2_in{NO_FD};        ///< Bytes for link 1 arrive on this descriptor, if any.
+  std::string trace;          ///< Trace file, or empty.
+  bool loader_on_uart{true};  ///< The loader serves link 0 (`--loader-links uart`); false for `none`.
 };
 
 /// A descriptor number from @p text, or NO_FD when it is not one.
@@ -59,13 +61,17 @@ bool parse_args(int argc, char **argv, Options &options) {
       options.link2_in = parse_fd(argv[++i]);
     } else if (arg == "--trace" && has_value) {
       options.trace = argv[++i];
+    } else if (arg == "--loader-links" && has_value &&
+               (std::strcmp(argv[i + 1], "uart") == 0 || std::strcmp(argv[i + 1], "none") == 0)) {
+      options.loader_on_uart = std::strcmp(argv[++i], "uart") == 0;
     } else {
       std::fprintf(stderr, "kite-sim: cannot use \"%s\"\n", arg.c_str());
       return false;
     }
   }
   if (options.control_in == NO_FD || options.control_out == NO_FD) {
-    std::fprintf(stderr, "usage: kite-sim --control-fd-in N --control-fd-out M [--link2-fd-in K] [--trace FILE]\n"
+    std::fprintf(stderr, "usage: kite-sim --control-fd-in N --control-fd-out M [--link2-fd-in K] [--trace FILE] "
+                         "[--loader-links uart|none]\n"
                          "the simulator is driven over its control channel only (spec §11.1)\n");
     return false;
   }
@@ -117,7 +123,7 @@ int main(int argc, char **argv) {
     }
     trace = std::make_unique<Trace>(trace_file);
   }
-  SimDevice device;
+  SimDevice device(options.loader_on_uart);
   Control control(device, trace.get());
   std::string pending;
   char buffer[4096];

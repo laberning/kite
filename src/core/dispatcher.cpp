@@ -108,7 +108,8 @@ void Dispatcher::error_(uint8_t cmd_seq, ErrorCode code, uint16_t detail) {
 
 // === Entry ===
 
-void Dispatcher::handle_command(const codec::Message &message) {
+void Dispatcher::handle_command(const codec::Message &message, bool loader_served) {
+  loader_served_ = loader_served;
   // One section per command, except `set_params`, which validates outside any section and then applies in
   // one (see run_()): the checks of a gfsk_raw setup took about 22 µs per TLV, so a section around them
   // held the interrupts 231 µs against the budget of 100, where the apply alone is setter calls.
@@ -180,7 +181,7 @@ void Dispatcher::run_(uint8_t type, uint8_t seq, const codec::EmptyBody & /*body
   switch (static_cast<MsgType>(type)) {
     case MsgType::HELLO: {
       uint8_t body[MAX_EVENT_BODY];
-      const size_t len = build_ready(seq, body, sizeof(body));
+      const size_t len = build_ready(seq, loader_served_, body, sizeof(body));
       if (len != 0)
         queue_.push_reply(static_cast<uint8_t>(MsgType::READY), body, len);
       break;
@@ -205,6 +206,11 @@ void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::EnterBootloade
 
 void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::EnterLoader & /*body*/) {
   if ((info_.caps & bridle::device_caps::LOADER_ENTRY) == 0) {
+    error_(seq, ErrorCode::UNSUPPORTED, lowest_bit(bridle::device_caps::LOADER_ENTRY));
+    return;
+  }
+  if (!loader_served_) {
+    // The loader does not serve the link the command came on: the host would lose the board until a reset (spec §3.3).
     error_(seq, ErrorCode::UNSUPPORTED, lowest_bit(bridle::device_caps::LOADER_ENTRY));
     return;
   }
@@ -254,7 +260,7 @@ void Dispatcher::run_(uint8_t /*type*/, uint8_t seq, const codec::GetStats &body
 
 // === ready ===
 
-size_t Dispatcher::build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity) {
+size_t Dispatcher::build_ready(uint8_t cmd_seq, bool loader_served, uint8_t *out, size_t capacity) {
   ByteWriter w(out, capacity);
   w.u8(cmd_seq);
   w.u8(bridle::PROTO_MAJOR);
@@ -298,6 +304,10 @@ size_t Dispatcher::build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity) {
   codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::EVENT_QUEUE_DEPTH), &depth, 1);
   const auto cause = static_cast<uint8_t>(took_over_ ? bridle::ResetCause::LINK_TAKEOVER : platform_.reset_cause());
   codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::RESET_CAUSE), &cause, 1);
+  if ((info_.caps & bridle::device_caps::LOADER_ENTRY) != 0) {
+    const auto link = static_cast<uint8_t>(loader_served ? 1 : 0);
+    codec::put_tlv(w, static_cast<uint8_t>(bridle::InfoId::LOADER_LINK), &link, 1);
+  }
   return w.ok() ? w.size() : 0;
 }
 

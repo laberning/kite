@@ -46,6 +46,11 @@ class SimLink final : public hal::LinkHal {
   bool take_opened() override;
   bool take_closed() override;
   [[nodiscard]] bool tx_idle() const override { return clock_.now_us() >= tx_free_us_; }
+  [[nodiscard]] bool serves_loader() const override { return serves_loader_; }
+
+  /// Sets whether the loader serves this link (hal::LinkHal::serves_loader()): the UART of the board yes, its USB port
+  /// no.
+  void set_serves_loader(bool serves) { serves_loader_ = serves; }
 
   /// Makes the transmitter busy for @p us after each write (the bytes themselves still reach the host at once),
   /// like a DMA transfer that takes its wire time; 0, the default, is a transmitter that is never busy.
@@ -100,6 +105,7 @@ class SimLink final : public hal::LinkHal {
   uint64_t bytes_written_{0};        ///< Bytes write() accepted, for bytes_written().
   uint64_t tx_time_us_{0};           ///< How long a write keeps the transmitter busy, µs.
   uint64_t tx_free_us_{0};           ///< When the transmitter is idle again, on the SimClock.
+  bool serves_loader_{false};        ///< What serves_loader() answers.
   bool port_closed_{false};          ///< The host closed the port (see close_port()).
   bool opened_pending_{false};       ///< open_port() was called and take_opened() has not reported it.
   bool closed_pending_{false};       ///< close_port() was called and take_closed() has not reported it.

@@ -188,11 +188,18 @@ sim:
 # result must be exactly the expected one (a check that turns into a skip fails); the trace it
 # leaves is then checked against every rule a trace can show, except `heartbeat`: check C7 leaves the host link
 # silent for over 60 s on purpose, to see it expire (spec §2.1), and the runner is the one host whose trace may.
+#
+# It runs twice: with the loader serving the link the runner is on (every loader check runs), and with a loader that
+# serves no link (`--loader-links none`): the run over a link the loader cannot reach, where the runner leaves the
+# loader checks out and sends no `enter_loader`.
 conformance-sim: sim tools
-	$(TOOLS_VENV)/bin/bridle-conformance --expect tests/conformance_sim_expected.txt --sim $(SIM_BIN) --trace $(SIM_TRACE)
-	@out=$$($(TOOLS_VENV)/bin/bridle-session check $(SIM_TRACE) || true); \
+	@for run in "" "no_loader_"; do \
+	  case "$$run" in "") args="";; *) args="--loader-links none";; esac; \
+	  $(TOOLS_VENV)/bin/bridle-conformance --expect tests/conformance_sim_$${run}expected.txt --sim $(SIM_BIN) $$args --trace $(SIM_TRACE) || exit 1; \
+	  out=$$($(TOOLS_VENV)/bin/bridle-session check $(SIM_TRACE) || true); \
 	  bad=$$(printf '%s\n' "$$out" | grep -v '^ok: ' | grep -v ': heartbeat: ' || true); \
-	  printf '%s\n' "$$out"; [ -z "$$bad" ] || { echo "conformance-sim: the trace breaks a rule other than heartbeat" >&2; exit 1; }
+	  printf '%s\n' "$$out"; [ -z "$$bad" ] || { echo "conformance-sim: the trace breaks a rule other than heartbeat" >&2; exit 1; }; \
+	done
 
 
 # The recorded host sessions (tests/corpus/sessions/) must match the schema and their own hex, then are replayed into the simulator.

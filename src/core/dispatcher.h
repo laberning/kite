@@ -72,7 +72,7 @@ static constexpr uint32_t REBOOT_DRAIN_MAX_MS = 200;
 /// raises. `soft_reset`, `enter_bootloader` and `enter_loader` queue their `ack` and then wait in service_reboot()
 /// for it, and every reply queued before it, to leave before they reboot (reboot_drain_bound_ms() at most); the
 /// dispatcher takes no further command meanwhile.
-class Dispatcher : public CommandHandler {
+class Dispatcher : public CommandHandler, public ReadySource {
  public:
   /// A dispatcher for @p info, answering into @p queue and driving @p radios.
   Dispatcher(const DeviceInfo &info, EventQueue &queue, Stats &stats, RadioCommands &radios, hal::PlatformHal &platform)
@@ -90,7 +90,7 @@ class Dispatcher : public CommandHandler {
 
   /// Runs one command in a critical section of its own (ADR 0005); `set_params` judges its TLVs outside
   /// any section and applies them in one, so no section grows with the number of TLVs.
-  void handle_command(const codec::Message &message) override;
+  void handle_command(const codec::Message &message, bool loader_served) override;
 
   /// True from the `ack` of a `soft_reset`, `enter_bootloader` or `enter_loader` until the reboot happens.
   [[nodiscard]] bool reboot_pending() const { return reboot_ != Reboot::NONE; }
@@ -100,9 +100,10 @@ class Dispatcher : public CommandHandler {
   /// every pass.
   void service_reboot(bool output_drained, uint32_t link_withhold_ms);
 
-  /// Encodes the `ready` body for @p cmd_seq (0 for the unsolicited boot `ready`) into @p out.
+  /// Encodes the `ready` body for @p cmd_seq (0 for the unsolicited boot `ready`) into @p out, for a link whose loader
+  /// is served or not (@p loader_served): a build with cap `loader_entry` states it as `loader_link` (spec §4).
   /// @return the body length; 0 if it does not fit.
-  size_t build_ready(uint8_t cmd_seq, uint8_t *out, size_t capacity);
+  size_t build_ready(uint8_t cmd_seq, bool loader_served, uint8_t *out, size_t capacity) override;
 
  private:
   /// The body of handle_command() for a caller that has taken the sections it needs.
@@ -191,6 +192,7 @@ class Dispatcher : public CommandHandler {
   Reboot reboot_{Reboot::NONE};      ///< The reboot waiting for its `ack` to leave.
   uint32_t reboot_requested_ms_{0};  ///< `uptime_ms` when it was requested.
   bool took_over_{false};            ///< A host link takeover happened since boot: `ready` reports `link_takeover`.
+  bool loader_served_{false};        ///< The loader serves the link of the command in hand (spec §3.3).
 };
 
 }  // namespace kite::core

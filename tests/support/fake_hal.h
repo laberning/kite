@@ -216,6 +216,10 @@ class FakeLink : public hal::LinkHal {
 
   [[nodiscard]] bool tx_idle() const override { return !tx_busy_; }
 
+  [[nodiscard]] bool serves_loader() const override { return serves_loader_; }
+  /// Sets what serves_loader() reports: whether the loader answers on this link (a UART yes, a USB port no).
+  void set_serves_loader(bool serves) { serves_loader_ = serves; }
+
   uint32_t take_rx_lost() override {
     const uint32_t lost = rx_lost_;
     rx_lost_ = 0;
@@ -253,6 +257,7 @@ class FakeLink : public hal::LinkHal {
   bool opened_{false};             ///< A host opened the link since take_opened() last said so.
   bool closed_{false};             ///< A host closed the link since take_closed() last said so.
   bool tx_busy_{false};            ///< The transmitter holds bytes (tx_idle() is false).
+  bool serves_loader_{false};      ///< What serves_loader() answers.
   uint32_t withhold_ms_{0};        ///< What tx_withhold_max_ms() reports.
 };
 

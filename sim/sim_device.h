@@ -48,8 +48,10 @@ class SimDevice {
   /// Links the device has: the UART and the USB CDC-ACM port of the firmware.
   static constexpr size_t LINKS = 2;
 
-  /// A device that has just been powered up.
-  SimDevice();
+  /// A device that has just been powered up. Its loader serves link 0, the UART, and not link 1, the USB port, as the
+  /// board's does. With @p loader_serves_uart false it serves neither: the application states `loader_link` 0 on both
+  /// links and refuses `enter_loader` on both, so a host on link 0 meets what a host on the USB port of a board meets.
+  explicit SimDevice(bool loader_serves_uart = true);
 
   /// The simulated time.
   [[nodiscard]] SimClock &clock() { return clock_; }

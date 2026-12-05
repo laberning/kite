@@ -217,7 +217,7 @@ enum class MsgType : uint8_t {
   GET_STATS = 0x08,  ///< Read the device-scope counters
   SOFT_RESET = 0x09,  ///< Reboot the co-processor; it answers `ack` first, then the boot `ready` follows. A boot `ready` with `reset_cause` `soft` confirms a `soft_reset` whether or not its `ack` was seen
   ENTER_BOOTLOADER = 0x0A,  ///< Reboot into the bootloader (device cap `bootloader`); it answers `ack` first. The body is a fixed 4-byte magic, so a corrupted command can't trigger it.
-  ENTER_LOADER = 0x70,  ///< Reboot into the loader (device cap `loader_entry`); it answers `ack` first. The body is a fixed 4-byte magic, so a corrupted command can't trigger it. Only an application answers it (§3.3).
+  ENTER_LOADER = 0x70,  ///< Reboot into the loader (device cap `loader_entry`); it answers `ack` first. The body is a fixed 4-byte magic, so a corrupted command can't trigger it. Only an application answers it, and it refuses it with `unsupported` on a link its loader does not serve (`loader_link`, §3.3).
   FW_BEGIN = 0x71,  ///< Loader only: start a firmware update with the image header (§3.3). It makes the stored application invalid before anything is erased.
   FW_DATA = 0x72,  ///< Loader only: one chunk of the application, at an offset, in order (§3.3)
   FW_END = 0x73,  ///< Loader only: the last chunk has been sent. The loader checks the SHA-256 of what it stored, marks the application valid, answers `ack` and starts it (§3.3)
@@ -264,6 +264,7 @@ enum class InfoId : uint8_t {
   APP_PROTO = 0x07,  ///< u8 `proto_major`, u8 `proto_minor`: the protocol version the application a loader holds reports in its `ready`. Sent with `app_fw_version`
   APP_VALID = 0x08,  ///< u8, loader only: 1 when the loader holds a valid application, else 0. `app_fw_version` and `app_proto` follow exactly when it is 1 (§3.3)
   MAX_REPLY_MS = 0x09,  ///< u16 LE, loader only: the longest the loader takes to answer any command, in milliseconds, from the last byte of the command, 1 to 30000 (§3.3). A host waits that long for every reply of the loader
+  LOADER_LINK = 0x0A,  ///< u8, application only: 1 when the loader serves the link this `ready` goes out on, else 0. An application sends it exactly when it sets device cap `loader_entry`; a loader never does. Each `ready` describes its own link (§3.3)
 };
 
 /// .ksy enum `phy_profile`.

@@ -2,7 +2,8 @@
 # conformance runner (the Bridle specification, §11): NAME, STATUS and, for a SKIP, the first words of its
 # reason. The run fails on any difference, so a check that quietly turns into a SKIP breaks the
 # build. The simulator is a dual-band board (an 802.15.4 radio 0 and a gfsk_raw radio 1), so every
-# scenario, F1 and F2 to F10 pass, and nothing is skipped.
+# scenario, F1 and F2 to F10 pass, and nothing is skipped. The loader serves the simulator's link 0, the one the
+# runner is on (tests/conformance_sim_no_loader_expected.txt is the run where it does not).
 C1 PASS
 C2 PASS
 C3 PASS

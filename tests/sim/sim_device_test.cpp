@@ -45,6 +45,60 @@ TEST(SimDevice, BootsWithAReadyOnBothLinksWithEventCounterZero) {
   }
 }
 
+/// The `enter_loader` magic (spec §3.3).
+const std::vector<uint8_t> ENTER_LOADER_MAGIC = {0x4C, 0x44, 0x52, 0x31};
+
+TEST(SimDevice, EachLinkStatesWhetherTheLoaderServesIt) {
+  SimDevice device;  // the board's: the loader serves the UART, not the USB port
+  EXPECT_EQ(ready_info(written(device, 0).at(0), ::bridle::InfoId::LOADER_LINK), (std::vector<uint8_t>{1}));
+  EXPECT_EQ(ready_info(written(device, 1).at(0), ::bridle::InfoId::LOADER_LINK), (std::vector<uint8_t>{0}));
+  command(device, 0, MsgType::HELLO, 1);  // the host link's ready describes the host link
+  EXPECT_EQ(ready_info(written(device, 0).at(0), ::bridle::InfoId::LOADER_LINK), (std::vector<uint8_t>{1}));
+}
+
+TEST(SimDevice, ALoaderThatServesNoLinkIsStatedOnBothLinks) {
+  SimDevice device(false);
+  for (size_t link = 0; link < SimDevice::LINKS; link++)
+    EXPECT_EQ(ready_info(written(device, link).at(0), ::bridle::InfoId::LOADER_LINK), (std::vector<uint8_t>{0}));
+}
+
+TEST(SimDevice, EnterLoaderOverTheUsbPortIsRefusedAndTheBoardStaysInTheApplication) {
+  SimDevice device;
+  written(device, 1);
+  const uint32_t boots = device.boots();
+  command(device, 1, MsgType::ENTER_LOADER, 4, ENTER_LOADER_MAGIC);
+  const auto messages = written(device, 1);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].msg_type, static_cast<uint8_t>(MsgType::ERROR));
+  EXPECT_EQ(messages[0].body[1], static_cast<uint8_t>(::bridle::ErrorCode::UNSUPPORTED));
+  device.clock().advance(1'000'000);
+  device.poll();
+  EXPECT_EQ(device.boots(), boots) << "nothing rebooted";
+  EXPECT_FALSE(device.in_loader());
+  EXPECT_NE(device.core(), nullptr);
+}
+
+TEST(SimDevice, EnterLoaderOverTheUartEntersTheLoaderWhereItIsServed) {
+  SimDevice device;
+  written(device, 0);
+  command(device, 0, MsgType::ENTER_LOADER, 4, ENTER_LOADER_MAGIC);
+  device.clock().advance(1'000'000);
+  device.poll();
+  EXPECT_TRUE(device.in_loader());
+}
+
+TEST(SimDevice, EnterLoaderOverTheUartIsRefusedWhenTheLoaderServesNoLink) {
+  SimDevice device(false);
+  written(device, 0);
+  command(device, 0, MsgType::ENTER_LOADER, 4, ENTER_LOADER_MAGIC);
+  device.clock().advance(1'000'000);
+  device.poll();
+  EXPECT_FALSE(device.in_loader());
+  const auto messages = written(device, 0);
+  ASSERT_EQ(messages.size(), 1U);
+  EXPECT_EQ(messages[0].body[1], static_cast<uint8_t>(::bridle::ErrorCode::UNSUPPORTED));
+}
+
 TEST(SimDevice, AnsweringACommandNeedsNoMoreThanAPoll) {
   SimDevice device;
   written(device, 0);
@@ -66,10 +120,7 @@ TEST(SimDevice, ASoftResetRestartsTheCoreAndItsEventCounter) {
   EXPECT_EQ(messages[1].msg_type, static_cast<uint8_t>(MsgType::READY));
   EXPECT_EQ(messages[1].seq, 0);
   EXPECT_EQ(messages[1].body[0], 0);  // the unsolicited boot ready
-  // reset_cause `soft`: the last info TLV is `reset_cause · 1 · 3`.
-  const auto &body = messages[1].body;
-  EXPECT_EQ(std::vector<uint8_t>(body.end() - 3, body.end()),
-            (std::vector<uint8_t>{static_cast<uint8_t>(::bridle::InfoId::RESET_CAUSE), 0x01, 0x03}));
+  EXPECT_EQ(ready_info(messages[1], ::bridle::InfoId::RESET_CAUSE), (std::vector<uint8_t>{0x03}));  // `soft`
 }
 
 TEST(SimDevice, ASoftResetWaitsForTheTransmitterToSendTheAck) {
@@ -124,9 +175,7 @@ TEST(SimDevice, ThePinResetBootsWithCausePin) {
   device.reset_pin();
   const auto messages = written(device, 0);
   ASSERT_EQ(messages.size(), 1U);
-  const auto &body = messages[0].body;
-  EXPECT_EQ(std::vector<uint8_t>(body.end() - 3, body.end()),
-            (std::vector<uint8_t>{static_cast<uint8_t>(::bridle::InfoId::RESET_CAUSE), 0x01, 0x01}));
+  EXPECT_EQ(ready_info(messages[0], ::bridle::InfoId::RESET_CAUSE), (std::vector<uint8_t>{0x01}));  // `pin`
 }
 
 TEST(SimDevice, TheBootloaderSpeaksNoBridleUntilTheNextReset) {
@@ -286,8 +335,8 @@ TEST(SimDevice, AResetLeavesBothRadiosUnconfigured) {
 
 // === Host link release, expiry and takeover (spec §2.1) ===
 
-/// The `reset_cause` of a `ready` message: the value of its last info TLV.
-uint8_t cause_of(const Wire &ready) { return ready.body.back(); }
+/// The `reset_cause` of a `ready` message.
+uint8_t cause_of(const Wire &ready) { return ready_info(ready, ::bridle::InfoId::RESET_CAUSE).at(0); }
 
 /// Makes link @p link the host link, configures radio 0 for 802.15.4 and starts the wake-up strobe (about
 /// 0.5 s on the air). Returns once the strobe has begun.

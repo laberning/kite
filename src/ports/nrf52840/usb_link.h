@@ -43,6 +43,9 @@ class UsbLink final : public hal::LinkHal {
   [[nodiscard]] bool tx_idle() const override;
   /// OPEN_SETTLE_MS: write() takes nothing until a host has had the port open that long.
   [[nodiscard]] uint32_t tx_withhold_max_ms() const override { return OPEN_SETTLE_MS; }
+  /// False, as the default: the loader has no USB stack, so a host on this port that entered the loader would lose the
+  /// board until a reset (ADR 0020).
+  [[nodiscard]] bool serves_loader() const override { return false; }
 
  private:
   /// Follows DTR and RTS: the time DTR went high, whether the port counts as open, and the pending open and close

@@ -15,7 +15,7 @@ import loader_version  # noqa: E402
 
 #: The version and the hash of the loader's sources that carry it. Change both, together, with a change to the loader.
 RELEASED_VERSION = "1.0.0"
-RELEASED_SOURCES_SHA256 = "fd0e92d2fedcccb9f60cc981bab270d29f9c27f2b6b904fb80db8770d0b20bd7"
+RELEASED_SOURCES_SHA256 = "90c12b4ab41819b64271544b571cc89cfb353f6aaac3dcf8fe8ab66fdab989ef"
 
 
 class LoaderVersion(unittest.TestCase):

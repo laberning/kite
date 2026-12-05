@@ -35,6 +35,12 @@ class LinkHal {
   /// The default never reports it: a UART has no such signal.
   virtual bool take_closed() { return false; }
 
+  /// True when the loader (spec §3.3) serves this link, so an `enter_loader` that arrives on it may reboot into a
+  /// loader the host can still reach. The `ready` states it as `loader_link` for the link it goes out on, and the
+  /// dispatcher refuses `enter_loader` on a link that answers false. The default is false: a link serves the loader
+  /// only when its port says so, and a host on a link the loader cannot reach is never left without its board.
+  [[nodiscard]] virtual bool serves_loader() const { return false; }
+
   /// True when every byte write() took has left the link: the transmitter holds nothing. A reboot waits
   /// for it so the reply of the command that caused it is on the wire, not only in a DMA buffer or a
   /// USB FIFO. The default is true, for a link whose write() hands the bytes over finally.

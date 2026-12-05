@@ -35,6 +35,7 @@ class DispatcherTest : public ::testing::Test {
       ::bridle::device_caps::BOOTLOADER | ::bridle::device_caps::USB_CDC | ::bridle::device_caps::LOADER_ENTRY};
   Dispatcher dispatcher{info, queue, stats, core, platform};
   uint8_t next_seq{1};
+  bool loader_served{true};  ///< Whether the loader serves the link the commands of send_raw() come on.
 
   /// Sends a raw command and returns every reply it produced, in order.
   std::vector<Wire> send_raw(uint8_t type, const std::vector<uint8_t> &body, uint8_t seq = 0) {
@@ -51,7 +52,7 @@ class DispatcherTest : public ::testing::Test {
     for (uint8_t byte : wire)
       result = deframer.feed(byte);
     EXPECT_EQ(result, codec::Deframer::Result::MESSAGE);
-    to.handle_command(deframer.message());
+    to.handle_command(deframer.message(), loader_served);
     std::vector<Wire> out;
     QueuedEvent event;
     while (queue.pop(event))
@@ -196,7 +197,7 @@ TEST_F(DispatcherTest, EnterBootloaderWithoutTheCapabilityIsUnsupported) {
   codec::Deframer d;
   for (uint8_t b : wire)
     d.feed(b);
-  plain.handle_command(d.message());
+  plain.handle_command(d.message(), true);
   QueuedEvent e;
   ASSERT_TRUE(queue.pop(e));
   EXPECT_EQ(e.msg_type, static_cast<uint8_t>(MsgType::ERROR));
@@ -229,6 +230,24 @@ TEST_F(DispatcherTest, EnterLoaderWithTheRightMagicAcksFirstAndThenRebootsIntoTh
   EXPECT_EQ(platform.soft_resets_, 0);
   EXPECT_EQ(platform.bootloader_entries_, 0) << "the loader is not the bootloader";
   EXPECT_FALSE(dispatcher.reboot_pending());
+}
+
+TEST_F(DispatcherTest, C11_EnterLoaderOnALinkTheLoaderDoesNotServeIsUnsupportedNamingItsBitAndRebootsNothing) {
+  loader_served = false;
+  const std::vector<uint8_t> magic(std::begin(ENTER_LOADER_MAGIC), std::end(ENTER_LOADER_MAGIC));
+  expect_error(send_raw(static_cast<uint8_t>(MsgType::ENTER_LOADER), magic), ErrorCode::UNSUPPORTED, 3,
+               "enter_loader on a link the loader does not serve");  // bit 3 is loader_entry, as without the cap
+  EXPECT_FALSE(dispatcher.reboot_pending());
+  dispatcher.service_reboot(true, 0);
+  EXPECT_EQ(platform.loader_entries_, 0);
+  const auto hello = send_raw(static_cast<uint8_t>(MsgType::HELLO), {});  // the application still answers
+  ASSERT_EQ(hello.size(), 1U);
+  codec::Ready ready;
+  ASSERT_TRUE(decode_body(hello[0], ready));
+  EXPECT_EQ(ready.proto_major, ::bridle::PROTO_MAJOR);
+  // A wrong magic is checked first (spec §2.2): the layout before the link.
+  expect_error(send_raw(static_cast<uint8_t>(MsgType::ENTER_LOADER), {0x4C, 0x44, 0x52, 0x30}), ErrorCode::MALFORMED, 0,
+               "wrong magic");
 }
 
 TEST_F(DispatcherTest, NoCommandIsTakenAfterEnterLoaderWasAcked) {
@@ -946,6 +965,7 @@ struct ReadyView {
   std::vector<codec::RadioDescriptor> radios;
   std::string fw, board;
   int depth{-1}, cause{-1};
+  int loader_link{-1};  ///< The `loader_link` TLV, or -1 when the `ready` has none.
 };
 
 ReadyView parse_ready(const std::vector<uint8_t> &body) {
@@ -973,6 +993,9 @@ ReadyView parse_ready(const std::vector<uint8_t> &body) {
       case ::bridle::InfoId::RESET_CAUSE:
         v.cause = tlv.value[0];
         break;
+      case ::bridle::InfoId::LOADER_LINK:
+        v.loader_link = tlv.value[0];
+        break;
       case ::bridle::InfoId::APP_FW_VERSION:  // the loader's own info: an application never sends them
       case ::bridle::InfoId::APP_PROTO:
       case ::bridle::InfoId::APP_VALID:
@@ -987,7 +1010,7 @@ ReadyView parse_ready(const std::vector<uint8_t> &body) {
 TEST_F(DispatcherTest, ReadyCarriesEveryRequiredInfoTlv) {
   platform.reset_cause_ = ::bridle::ResetCause::WATCHDOG;
   uint8_t body[MAX_EVENT_BODY];
-  const size_t len = dispatcher.build_ready(0, body, sizeof(body));
+  const size_t len = dispatcher.build_ready(0, true, body, sizeof(body));
   ASSERT_GT(len, 0U);
   const ReadyView v = parse_ready(std::vector<uint8_t>(body, body + len));
   EXPECT_EQ(v.ready.proto_major, ::bridle::PROTO_MAJOR);
@@ -1010,7 +1033,7 @@ TEST_F(DispatcherTest, ReadyCarriesEveryRequiredInfoTlv) {
 
 TEST_F(DispatcherTest, ReadyCarriesExactlyTheInfoTlvsOfTheSpec) {
   uint8_t body[MAX_EVENT_BODY];
-  const size_t len = dispatcher.build_ready(0, body, sizeof(body));
+  const size_t len = dispatcher.build_ready(0, true, body, sizeof(body));
   codec::Ready ready;
   ASSERT_TRUE(codec::decode(body, len, ready));
   size_t offset = 0;
@@ -1019,10 +1042,35 @@ TEST_F(DispatcherTest, ReadyCarriesExactlyTheInfoTlvsOfTheSpec) {
   while (ready.info.next(offset, tlv))
     ids.push_back(tlv.id);
   using ::bridle::InfoId;
-  EXPECT_EQ(ids,
-            (std::vector<uint8_t>{static_cast<uint8_t>(InfoId::FW_VERSION), static_cast<uint8_t>(InfoId::BOARD),
-                                  static_cast<uint8_t>(InfoId::RADIO), static_cast<uint8_t>(InfoId::EVENT_QUEUE_DEPTH),
-                                  static_cast<uint8_t>(InfoId::RESET_CAUSE)}));
+  EXPECT_EQ(ids, (std::vector<uint8_t>{
+                     static_cast<uint8_t>(InfoId::FW_VERSION), static_cast<uint8_t>(InfoId::BOARD),
+                     static_cast<uint8_t>(InfoId::RADIO), static_cast<uint8_t>(InfoId::EVENT_QUEUE_DEPTH),
+                     static_cast<uint8_t>(InfoId::RESET_CAUSE),
+                     static_cast<uint8_t>(InfoId::LOADER_LINK)}));  // the fixture's build has `loader_entry`
+}
+
+TEST_F(DispatcherTest, ReadyStatesLoaderLinkForTheLinkItGoesOutOnExactlyWithCapLoaderEntry) {
+  uint8_t body[MAX_EVENT_BODY];
+  for (const bool served : {true, false}) {
+    const size_t len = dispatcher.build_ready(0, served, body, sizeof(body));
+    EXPECT_EQ(parse_ready(std::vector<uint8_t>(body, body + len)).loader_link, served ? 1 : 0);
+  }
+  DeviceInfo no_loader = info;
+  no_loader.caps = ::bridle::device_caps::BOOTLOADER | ::bridle::device_caps::USB_CDC;
+  Dispatcher plain(no_loader, queue, stats, core, platform);
+  for (const bool served : {true, false}) {
+    const size_t len = plain.build_ready(0, served, body, sizeof(body));
+    EXPECT_EQ(parse_ready(std::vector<uint8_t>(body, body + len)).loader_link, -1) << "no cap, no TLV";
+  }
+}
+
+TEST_F(DispatcherTest, AHelloIsAnsweredWithTheReadyOfTheLinkItCameOn) {
+  for (const bool served : {true, false}) {
+    loader_served = served;
+    const auto replies = send_raw(static_cast<uint8_t>(MsgType::HELLO), {}, 5);
+    ASSERT_EQ(replies.size(), 1U);
+    EXPECT_EQ(parse_ready(replies[0].body).loader_link, served ? 1 : 0);
+  }
 }
 
 TEST_F(DispatcherTest, ReadyListsEveryRadioWithItsOwnDescriptor) {
@@ -1032,7 +1080,7 @@ TEST_F(DispatcherTest, ReadyListsEveryRadioWithItsOwnDescriptor) {
   second.chip = ::bridle::Chip::SX1262;
   core.add_radio(second);
   uint8_t body[MAX_EVENT_BODY];
-  const size_t len = dispatcher.build_ready(0, body, sizeof(body));
+  const size_t len = dispatcher.build_ready(0, true, body, sizeof(body));
   const ReadyView v = parse_ready(std::vector<uint8_t>(body, body + len));
   ASSERT_EQ(v.radios.size(), 2U);
   EXPECT_EQ(v.radios[1].radio, 1);
@@ -1043,7 +1091,7 @@ TEST_F(DispatcherTest, ReadyListsEveryRadioWithItsOwnDescriptor) {
 
 TEST_F(DispatcherTest, ReadyDoesNotFitATooSmallBuffer) {
   uint8_t body[8];
-  EXPECT_EQ(dispatcher.build_ready(0, body, sizeof(body)), 0U);
+  EXPECT_EQ(dispatcher.build_ready(0, true, body, sizeof(body)), 0U);
 }
 
 // === Every host vector of the spec ===
@@ -1056,7 +1104,7 @@ TEST_F(DispatcherTest, EveryValidHostVectorGetsAReplyOrAnErrorThatIsNotAFramingE
     for (size_t i = 0; i < v.wire_len; i++)
       d.feed(v.wire[i]);
     const codec::Message message = d.message();
-    dispatcher.handle_command(message);
+    dispatcher.handle_command(message, true);
     QueuedEvent event;
     while (queue.pop(event)) {
       if (event.msg_type != static_cast<uint8_t>(MsgType::ERROR))
@@ -1094,7 +1142,7 @@ TEST_F(DispatcherTest, AFrameMergedWithTheNextByALostDelimiterIsNeverExecuted) {
         result = d.feed(second.wire[i]);
       ASSERT_EQ(result, codec::Deframer::Result::MESSAGE) << first.name << " + " << second.name;
       merged++;
-      dispatcher.handle_command(d.message());
+      dispatcher.handle_command(d.message(), true);
       QueuedEvent event;
       while (queue.pop(event))
         EXPECT_EQ(event.msg_type, static_cast<uint8_t>(MsgType::ERROR)) << first.name << " + " << second.name;
