@@ -3,8 +3,11 @@
 `make -n` prints what it would run without building anything.
 """
 
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -145,6 +148,104 @@ class Boards(unittest.TestCase):
         section = ini.split("[env:xiao_nrf52840_sx1262]")[1].split("[env:")[0]
         self.assertIn("-DKITE_BOARD_XIAO_NRF52840_SX1262", section)
         self.assertIn("board = seeed_xiao_nrf52840", section)
+
+
+# A g++ that only records how it was called and creates the file named by -o: a build of every object and binary in
+# a moment, so the tests below can look at what the next make would redo.
+FAKE_GPP = """#!/bin/sh
+out=
+prev=
+for arg in "$@"; do
+  [ "$prev" = "-o" ] && out="$arg"
+  prev="$arg"
+done
+case " $* " in *" -c "*) kind=compile ;; *) kind=link ;; esac
+echo "$kind $out" >> "$FAKE_GPP_LOG"
+mkdir -p "$(dirname "$out")"
+: > "$out"
+"""
+
+
+class LinkingFollowsTheObjectList(unittest.TestCase):
+    """A binary is relinked when the set of objects it links changes, not only when an object is newer."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kite-make-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        fake = self.tmp / "bin" / "g++"
+        fake.parent.mkdir()
+        fake.write_text(FAKE_GPP)
+        fake.chmod(0o755)
+        self.log = self.tmp / "calls.log"
+        self.env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "FAKE_GPP_LOG": str(self.log)}
+        self.makefile = os.environ.get("MAKEFILE_UNDER_TEST", "Makefile")
+        self.variant = f"makefile_test_{os.getpid()}"
+        self.addCleanup(shutil.rmtree, ROOT / "build" / "host" / self.variant, ignore_errors=True)
+        self.tests = sorted(str(path.relative_to(ROOT)) for sub in ("unit", "sim", "loader")
+                            for path in (ROOT / "tests" / sub).rglob("*_test.cpp"))
+        self.assertGreater(len(self.tests), 2)
+
+    def make(self, target, *variables):
+        """Runs make for real (with the fake g++) and returns the calls it made: (kind, output) pairs."""
+        self.log.write_text("")
+        result = subprocess.run(["make", "-f", self.makefile, target, *variables], cwd=ROOT, env=self.env,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [tuple(line.split(" ", 1)) for line in self.log.read_text().splitlines()]
+
+    def build_tests(self, *variables):
+        return self.make(f"build/host/{self.variant}/test_kite", f"HOST_VARIANT={self.variant}", *variables)
+
+    @staticmethod
+    def links(calls):
+        return [out for kind, out in calls if kind == "link"]
+
+    @staticmethod
+    def compiles(calls):
+        return [out for kind, out in calls if kind == "compile"]
+
+    def test_a_deleted_test_file_relinks_the_binary_without_compiling(self):
+        self.build_tests()
+        calls = self.build_tests(f"TEST_SRCS={' '.join(self.tests[:-1])}")
+        self.assertEqual(self.links(calls), [f"build/host/{self.variant}/test_kite"])
+        self.assertEqual(self.compiles(calls), [])
+
+    def test_an_added_test_file_is_compiled_and_linked(self):
+        self.build_tests(f"TEST_SRCS={' '.join(self.tests[:-1])}")
+        calls = self.build_tests()
+        self.assertEqual(self.compiles(calls), [f"build/host/{self.variant}/obj/{self.tests[-1][:-4]}.o"])
+        self.assertEqual(self.links(calls), [f"build/host/{self.variant}/test_kite"])
+
+    def test_nothing_is_rebuilt_when_nothing_changed(self):
+        self.build_tests()
+        self.assertEqual(self.build_tests(), [])
+
+    def test_changed_compile_flags_rebuild_every_object(self):
+        first = self.build_tests()
+        calls = self.build_tests("HOST_EXTRA_FLAGS=-DSOME_FLAG=1")
+        self.assertEqual(sorted(self.compiles(calls)), sorted(self.compiles(first)))
+        self.assertEqual(len(self.links(calls)), 1)
+
+    def build_sim(self, *variables):
+        """Builds the simulator in its own temporary object tree."""
+        sim_dir = f"build/makefile_test_sim_{os.getpid()}"
+        self.addCleanup(shutil.rmtree, ROOT / sim_dir, ignore_errors=True)
+        return self.make(f"{sim_dir}/kite-sim", f"SIM_BUILD_DIR={sim_dir}", *variables)
+
+    def test_the_simulator_relinks_when_an_object_leaves_its_list(self):
+        loader = ["loader/loader.cpp", "loader/loader_core.cpp", "loader/sha256.cpp", "loader/state_record.cpp"]
+        self.build_sim(f"LOADER_SRCS={' '.join(loader)}")
+        calls = self.build_sim(f"LOADER_SRCS={' '.join(loader[:-1])}")
+        self.assertEqual(len(self.links(calls)), 1)
+        self.assertEqual(self.compiles(calls), [])
+        self.assertEqual(self.build_sim(f"LOADER_SRCS={' '.join(loader[:-1])}"), [])
+
+    def test_changed_simulator_flags_rebuild_every_simulator_object(self):
+        first = self.build_sim()
+        calls = self.build_sim("SIM_EXTRA_FLAGS=-DSOME_FLAG=1")
+        self.assertEqual(sorted(self.compiles(calls)), sorted(self.compiles(first)))
+        self.assertEqual(len(self.links(calls)), 1)
+        self.assertEqual(self.build_sim("SIM_EXTRA_FLAGS=-DSOME_FLAG=1"), [])
 
 
 if __name__ == "__main__":

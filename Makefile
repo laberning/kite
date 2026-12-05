@@ -124,12 +124,30 @@ HOST_OBJS := $(patsubst %.cpp,$(HOST_OBJ_DIR)/%.o,$(HOST_SRCS))
 HOST_DEPS := $(HOST_OBJS:.o=.d)
 HOST_TEST_BIN := $(HOST_BUILD_DIR)/test_kite
 
-$(HOST_OBJ_DIR)/%.o: %.cpp
+FORCE:
+
+# A stamp is a file that holds a list and is rewritten only when the list changes, so what depends on it is remade
+# when the list changes and only then. Make alone compares times only: a changed flag makes no object newer, and a
+# source or test file that leaves a binary's object list (deleted, renamed) makes nothing newer than the binary, so
+# the old binary, which still holds the removed code, would run again. Each stamp names its list in a target-specific
+# STAMP_LIST; this one rule writes every stamp. Two kinds per object tree:
+# - the compile flags (cxxflags.stamp): every object depends on it, so a flags change rebuilds the objects;
+# - the objects a binary links (<binary>.objs.stamp): the binary depends on it, so a changed list relinks it.
+%.stamp: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' $(STAMP_LIST) | cmp -s - $@ || printf '%s\n' $(STAMP_LIST) > $@
+
+HOST_FLAGS_STAMP := $(HOST_BUILD_DIR)/cxxflags.stamp
+HOST_LINK_STAMP := $(HOST_TEST_BIN).objs.stamp
+$(HOST_FLAGS_STAMP): STAMP_LIST := $(HOST_CXXFLAGS)
+$(HOST_LINK_STAMP): STAMP_LIST := $(HOST_OBJS)
+
+$(HOST_OBJ_DIR)/%.o: %.cpp $(HOST_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	g++ $(HOST_CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(HOST_TEST_BIN): $(HOST_OBJS)
-	g++ $(HOST_CXXFLAGS) $^ -lgtest -lgtest_main -pthread -o $@
+$(HOST_TEST_BIN): $(HOST_OBJS) $(HOST_LINK_STAMP)
+	g++ $(HOST_CXXFLAGS) $(HOST_OBJS) -lgtest -lgtest_main -pthread -o $@
 
 -include $(HOST_DEPS)
 
@@ -172,12 +190,17 @@ SIM_OBJS := $(patsubst %.cpp,$(SIM_BUILD_DIR)/obj/%.o,$(SIM_ALL_SRCS))
 SIM_OPT ?= -O2
 SIM_CXXFLAGS := -std=c++17 $(SIM_OPT) -Wall -Wextra -Wpedantic -Werror $(INCLUDES) -DKITE_LOG_LEVEL=4 $(SIM_EXTRA_FLAGS)
 
-$(SIM_BUILD_DIR)/obj/%.o: %.cpp
+SIM_FLAGS_STAMP := $(SIM_BUILD_DIR)/cxxflags.stamp
+SIM_LINK_STAMP := $(SIM_BIN).objs.stamp
+$(SIM_FLAGS_STAMP): STAMP_LIST := $(SIM_CXXFLAGS)
+$(SIM_LINK_STAMP): STAMP_LIST := $(SIM_OBJS)
+
+$(SIM_BUILD_DIR)/obj/%.o: %.cpp $(SIM_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	g++ $(SIM_CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(SIM_BIN): $(SIM_OBJS)
-	g++ $(SIM_CXXFLAGS) $^ -o $@
+$(SIM_BIN): $(SIM_OBJS) $(SIM_LINK_STAMP)
+	g++ $(SIM_CXXFLAGS) $(SIM_OBJS) -o $@
 
 -include $(SIM_OBJS:.o=.d)
 
