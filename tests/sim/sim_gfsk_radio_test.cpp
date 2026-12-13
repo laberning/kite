@@ -43,7 +43,7 @@ std::vector<uint8_t> payload48() {
   return out;
 }
 
-/// One radio on a clock and an air, set up as the io 868 MHz bridge: 38.4 kb/s, sync word 57 FD 99,
+/// One radio on a clock and an air, set up as the io 868 MHz co-processor: 38.4 kb/s, sync word 57 FD 99,
 /// `rx_capture_bytes` 48, an 8-bit detector.
 class SimGfskRadioTest : public ::testing::Test {
  public:

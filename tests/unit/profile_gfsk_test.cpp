@@ -50,7 +50,7 @@ TEST(ProfileGfsk, PreambleDetectBitsAreMultiplesOfEightFromEightToThirtyTwo) {
     EXPECT_FALSE(is_preamble_detect_bits(bits)) << bits;
 }
 
-TEST(ProfileGfsk, TheLongestSyncWaitOutlastsTheLongestPreambleThe868BridgeSends) {
+TEST(ProfileGfsk, TheLongestSyncWaitOutlastsTheLongestPreambleThe868CoprocessorSends) {
   EXPECT_GT(SYNC_TIMEOUT_MAX_US, bytes_us(4096, IO868_BITRATE));
   EXPECT_GE(SYNC_TIMEOUT_MAX_US, 1000000U);  // spec §4: at least 1 s
 }

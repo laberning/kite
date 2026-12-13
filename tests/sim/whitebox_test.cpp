@@ -294,7 +294,7 @@ constexpr uint32_t F868_CH3 = kite::test::io868::CH3;
 constexpr uint32_t IO868_BITRATE = kite::test::io868::BITRATE;
 const std::vector<uint8_t> &IO868_SYNC = kite::test::io868::sync_word();
 
-/// A device whose `gfsk_raw` radio 1 is set up as Home IO Control sets up an 868 MHz bridge.
+/// A device whose `gfsk_raw` radio 1 is set up as Home IO Control sets up an 868 MHz co-processor.
 class WhiteBoxGfsk : public WhiteBox {
  public:
   static constexpr uint8_t GFSK = 1;  ///< The gfsk_raw radio.

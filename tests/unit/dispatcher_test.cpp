@@ -1211,7 +1211,7 @@ TEST_F(DispatcherTest, TestFcsXorWhileTheRadioTransmitsIsRadioBusy) {
 // === gfsk_raw params and transmissions ===
 
 /// A dispatcher on a dual-band device: radio 0 the nRF52840's, radio 1 a `gfsk_raw` radio with the
-/// facts of an io 868 MHz bridge (863–870 MHz, 100-byte frames, preambles up to 8191 bytes).
+/// facts of an io 868 MHz co-processor (863–870 MHz, 100-byte frames, preambles up to 8191 bytes).
 class GfskDispatcherTest : public DispatcherTest {
  public:
   static constexpr uint8_t GFSK = 1;  ///< The index of the gfsk_raw radio.

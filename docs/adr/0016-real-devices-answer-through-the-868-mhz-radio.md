@@ -18,7 +18,7 @@ The `gfsk_raw` radio of the XIAO with the Wio-SX1262 stays for testing and devel
 - **The host's send overhead.** The time from the host's `tx` command to its `tx_done`, beyond the host's estimate of the frame's air time and the command's UART transfer: over 207 tries at 868 MHz a median of 2.73 ms, a 95th percentile of 3.17 ms and a maximum of 4.36 ms, so every try stayed within 5 ms of the estimate. At 2.4 GHz over 87 tries a median of 1.64 ms and a maximum of 2.27 ms.
 - **The recorded session.** The boot and four exchanges to phantom nodes, recorded from the same host on the same board, replace the session of the same name that was recorded on 2026-10-24 (protocol 0.5, migrated to 0.10). `make session-replay` replays it against the simulator.
 
-The hub's side of the same run, with the frames as golden captures, is [Home IO Control ADR 0148](https://github.com/laberning/home_io_control/blob/main/docs/adr/0148-real-devices-answer-through-the-868-mhz-bridge.md).
+The hub's side of the same run, with the frames as golden captures, is [Home IO Control ADR 0148](https://github.com/laberning/home_io_control/blob/main/docs/adr/0148-real-devices-answer-through-the-868-mhz-coprocessor.md).
 
 ## Consequences
 
