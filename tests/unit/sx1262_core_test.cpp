@@ -36,7 +36,7 @@ constexpr uint8_t GET_RX_BUFFER = 0x13;
 constexpr uint8_t GET_PACKET_STATUS = 0x14;
 constexpr uint8_t READ_BUFFER = 0x1E;
 
-/// A core with the SX1262 port as radio 0, configured as an io 868 bridge and receiving on channel 2.
+/// A core with the SX1262 port as radio 0, configured as an io 868 co-processor and receiving on channel 2.
 class Sx1262UnderTheCore : public ::testing::Test {
  public:
   Sx1262UnderTheCore()
