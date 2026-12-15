@@ -190,6 +190,9 @@ struct FwBegin {
   const uint8_t *sha256{nullptr};      ///< SHA-256 of the application, SHA256_BYTES bytes.
   const uint8_t *board{nullptr};       ///< The board the image is for, FIELD_BYTES bytes, padded with 0.
   const uint8_t *fw_version{nullptr};  ///< The image's firmware version, FIELD_BYTES bytes, padded with 0.
+  /// The reserved signature field, SIGNATURE_BYTES bytes, or nullptr to encode it as 0. Kept, not judged, so the
+  /// codec writes back what it read; the loader ignores it.
+  const uint8_t *signature{nullptr};
 };
 
 /// @brief `fw_data`: one chunk of the application at an offset (spec §3.3).

@@ -262,7 +262,7 @@ bool decode(const uint8_t *body, size_t len, FwBegin &out) {
   out.sha256 = r.bytes(FwBegin::SHA256_BYTES);
   out.board = r.bytes(FwBegin::FIELD_BYTES);
   out.fw_version = r.bytes(FwBegin::FIELD_BYTES);
-  r.bytes(FwBegin::SIGNATURE_BYTES);  // reserved for a signature: ignored
+  out.signature = r.bytes(FwBegin::SIGNATURE_BYTES);  // reserved for a signature: kept, the loader ignores it
   return magic && r.done();
 }
 bool encode(const FwBegin &in, ByteWriter &w) {
@@ -274,8 +274,12 @@ bool encode(const FwBegin &in, ByteWriter &w) {
   w.bytes(in.sha256, FwBegin::SHA256_BYTES);
   w.bytes(in.board, FwBegin::FIELD_BYTES);
   w.bytes(in.fw_version, FwBegin::FIELD_BYTES);
-  for (size_t i = 0; i < FwBegin::SIGNATURE_BYTES; i++)
-    w.u8(0);
+  if (in.signature != nullptr) {
+    w.bytes(in.signature, FwBegin::SIGNATURE_BYTES);
+  } else {
+    for (size_t i = 0; i < FwBegin::SIGNATURE_BYTES; i++)
+      w.u8(0);
+  }
   return w.ok();
 }
 

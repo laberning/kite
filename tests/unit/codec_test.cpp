@@ -225,6 +225,20 @@ TEST(LoaderBodies, FwBeginRoundTripsAndRefusesAWrongMagicOrLength) {
   EXPECT_FALSE(decode(buf, sizeof(buf), back));
 }
 
+TEST(LoaderBodies, FwBeginKeepsASignatureItDoesNotJudge) {
+  std::vector<uint8_t> body(msg::IMAGE_HEADER_BYTES, 0);
+  const uint8_t magic[] = {0x42, 0x52, 0x49, 0x4D};  // BRIM
+  std::copy(magic, magic + 4, body.begin());
+  body[body.size() - FwBegin::SIGNATURE_BYTES] = 0x02;  // a sender that fills the reserved field
+  body.back() = 0x59;
+  FwBegin begin;
+  ASSERT_TRUE(decode(body.data(), body.size(), begin)) << "a signature is reserved, not refused";
+  uint8_t buf[msg::IMAGE_HEADER_BYTES];
+  ByteWriter w(buf, sizeof(buf));
+  ASSERT_TRUE(encode(begin, w));
+  EXPECT_EQ(std::vector<uint8_t>(buf, buf + w.size()), body) << "encodes back the bytes it read";
+}
+
 TEST(LoaderBodies, FwDataTakesTheRestOfTheBodyAsData) {
   const uint8_t body[] = {0x10, 0x00, 0x00, 0x00, 0xDE, 0xAD};
   FwData out;
