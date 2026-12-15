@@ -276,7 +276,7 @@ fuzz-codec: tools
 
 # The whole core on the simulator, both links, air traffic and time (tests/fuzz/fuzz_dispatcher.cpp).
 fuzz-dispatcher: tools
-	$(call FUZZ_RUN,fuzz_dispatcher,seeds_dispatcher,$(CORE_SRCS) $(MODEL_SRCS) $(SIM_SRCS) tests/fuzz/fuzz_dispatcher.cpp,dispatcher)
+	$(call FUZZ_RUN,fuzz_dispatcher,seeds_dispatcher,$(CORE_SRCS) $(MODEL_SRCS) $(LOADER_SRCS) $(SIM_SRCS) tests/fuzz/fuzz_dispatcher.cpp,dispatcher)
 
 
 # === Firmware (PlatformIO through scripts/pio.sh, pinned) =====================

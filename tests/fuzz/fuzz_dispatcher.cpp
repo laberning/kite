@@ -10,7 +10,8 @@
 ///  - every message decodes with the codec, as a message the co-processor may send;
 ///  - the message counter of each link is continuous, and restarts at 0 with a boot `ready`;
 ///  - after the script, with the host reading again and time run on, every command that needs a reply
-///    got exactly one (spec §3.1), unless a reset came after it.
+///    got exactly one (spec §3.1), unless a reset came after it or it was sent to the bootloader or the
+///    loader (spec §3.3).
 /// Seeded from the spec vectors by `scripts/fuzz_seeds.py`.
 /// @ingroup kite_tests
 
@@ -161,7 +162,9 @@ class Harness {
     if (trace_)
       std::fprintf(stderr, "> link %zu: command 0x%02x seq %u, %zu body bytes, t=%llu us\n", link, type, next_seq_, len,
                    static_cast<unsigned long long>(device_.clock().now_us()));
-    const bool tracked = !device_.in_bootloader();
+    // The bootloader answers nothing and the loader only its own messages on the link it serves (spec §3.3):
+    // what is sent to either is not judged.
+    const bool tracked = !device_.in_bootloader() && !device_.in_loader();
     if (tracked) {
       const auto key = std::make_pair(link, next_seq_);
       if (pending_.count(key) != 0) {
@@ -196,8 +199,10 @@ class Harness {
     switch (static_cast<MsgType>(type)) {
       case MsgType::SOFT_RESET:
       case MsgType::ENTER_BOOTLOADER:
-        // A valid one is acked and then reboots: the boot clears what is pending, so the ack may or may not be
-        // matched; one that does not decode is answered `malformed`.
+      case MsgType::ENTER_LOADER:
+        // A valid one is acked and then reboots (or, for `enter_loader` on a link the loader does not serve, is
+        // refused): the boot clears what is pending, so the ack may or may not be matched; one that does not
+        // decode is answered `malformed`.
         return known ? Need::AT_MOST_1 : Need::ONE;
       default:
         return Need::ONE;  // every other command, and a type a host may not send, gets exactly one reply
@@ -219,9 +224,9 @@ class Harness {
       for (Deframer &deframer : deframers_)
         deframer = Deframer();
     }
-    // A device in its bootloader has dropped the replies still queued (a command held behind a full
-    // queue can send it there long after it was sent): what was sent before is not judged.
-    if (device_.in_bootloader())
+    // A device in its bootloader or its loader has dropped the replies still queued (a command held behind a
+    // full queue can send it there long after it was sent): what was sent before is not judged.
+    if (device_.in_bootloader() || device_.in_loader())
       boot_seen();
     for (size_t link = 0; link < SimDevice::LINKS; link++) {
       for (const auto &chunk : device_.link(link).take_output()) {
