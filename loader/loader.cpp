@@ -7,7 +7,7 @@
 namespace kite::loader {
 
 void Loader::stage_(uint8_t type, const uint8_t *body, size_t length) {
-  out_len_ = codec::encode_frame(type, counter_++, body, length, out_, sizeof(out_));
+  out_len_ = codec::encode_link_frame(type, counter_++, body, length, out_, sizeof(out_));
   out_pos_ = 0;
 }
 

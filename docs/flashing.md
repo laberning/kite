@@ -64,6 +64,8 @@ enter the loader with `enter_loader`, the loader checks the file's header agains
 checks its SHA-256, and starts it only when it matches. The loader takes only the image of its own board. After the
 update the board runs the new firmware; restart the ESP32 so that it starts the conversation again.
 
+While the board restarts into the loader, its transmit pin is not yet driven and the ESP32's receive pin can read stray bytes. Kite and its loader put a delimiter byte in front of every frame, so such a byte costs one dropped frame and the loader's first message, its `ready`, still arrives; they also keep their transmit pin idle for two character times before they send. Hold the ESP32's receive pin high with its internal pull-up, as [the Bridle specification](https://github.com/laberning/bridle/blob/main/SPECIFICATION.md#21-transport-bindings) asks of both sides; a host that still misses the `ready` asks with `hello`.
+
 The update runs over the UART only. Kite refuses `enter_loader` over USB with `error(unsupported)` and keeps running, because the loader has no USB port: a board is never left without its USB serial port by a host that asks for the loader there ([ADR 0020](adr/0020-kite-states-per-link-whether-the-loader-serves-it.md)).
 
 Without a host that does this, update the way you installed: drag the new `.uf2` onto the bootloader drive. That

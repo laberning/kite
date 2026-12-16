@@ -72,11 +72,15 @@ namespace kite::ports::nrf52840 {
 ///
 /// **Lines.** The receive pin is an input with the pull-up on and the transmit pin idles high, so a
 /// board with nothing wired to them sees no bytes.
+///
+/// **Idle gap before the first byte** (spec §2.2). begin() takes the transmit pin; write() accepts nothing until
+/// core::tx_idle_gap_us() (two character times) has passed since, so the host's UART has seen the idle level before the
+/// boot `ready` starts. HostLinks offers the staged frame again on every pass, so the gap only delays it.
 class UarteLink final : public hal::LinkHal {
  public:
   /// The UART's baud rate: the spec's 1 Mbaud unless the build names another (see the class text, uarte_baud.h).
   static constexpr uint32_t BAUD = UART_BAUD;
-  /// Bytes one write() can take; the longest wire frame (`codec::MAX_WIRE`) fits.
+  /// Bytes one write() can take; a write that does not fit is taken in parts.
   static constexpr size_t TX_CAPACITY = 160;
   /// How long tx_idle() waits after `ENDTX` for the last byte's stop bit to leave, in µs: one 8N1 character at BAUD
   /// (10 µs at 1 Mbaud, 87 µs at 115200). The `CONFIG` register written by begin() sets that frame format.
@@ -136,6 +140,7 @@ class UarteLink final : public hal::LinkHal {
   RxErrors errors_;  ///< The `ERRORSRC` flags counted (main loop only).
   uint32_t lost_reported_{
       0};  ///< What take_rx_lost() has reported so far, of rx_lost() plus the flags (main loop only).
+  core::TxIdleGate tx_gate_;          ///< Holds the first write back until the idle gap since begin() has passed.
   uint8_t tx_buffer_[TX_CAPACITY]{};  ///< The bytes of the transfer in flight.
   /// A transfer was started and tx_idle() has not yet seen its last stop bit leave; write() checks `ENDTX` instead, so
   /// a new transfer never waits for tx_idle() (main loop only).

@@ -48,17 +48,17 @@ class Loader {
   /// Handles the message the deframer holds and stages its reply.
   void dispatch_();
 
-  LoaderCore &core_;                   ///< The logic.
-  hal::LinkHal &link_;                 ///< The host link.
-  codec::Deframer deframer_;           ///< Splits the incoming stream into messages.
-  uint8_t in_[kInChunk] = {};          ///< Bytes read from the link and not yet fed to the deframer.
-  size_t in_len_ = 0;                  ///< Bytes in @ref in_.
-  size_t in_pos_ = 0;                  ///< Next byte of @ref in_ to feed.
-  uint8_t out_[codec::MAX_WIRE] = {};  ///< The frame being written.
-  size_t out_len_ = 0;                 ///< Bytes in @ref out_; 0 when nothing is staged.
-  size_t out_pos_ = 0;                 ///< Bytes of @ref out_ the link has taken.
-  uint8_t counter_ = 0;                ///< Message counter of the next message written (spec §2.2).
-  bool start_pending_ = false;         ///< A reply was staged that is followed by the start of the application.
+  LoaderCore &core_;                         ///< The logic.
+  hal::LinkHal &link_;                       ///< The host link.
+  codec::Deframer deframer_;                 ///< Splits the incoming stream into messages.
+  uint8_t in_[kInChunk] = {};                ///< Bytes read from the link and not yet fed to the deframer.
+  size_t in_len_ = 0;                        ///< Bytes in @ref in_.
+  size_t in_pos_ = 0;                        ///< Next byte of @ref in_ to feed.
+  uint8_t out_[codec::MAX_LINK_FRAME] = {};  ///< The frame being written, its leading delimiter included.
+  size_t out_len_ = 0;                       ///< Bytes in @ref out_; 0 when nothing is staged.
+  size_t out_pos_ = 0;                       ///< Bytes of @ref out_ the link has taken.
+  uint8_t counter_ = 0;                      ///< Message counter of the next message written (spec §2.2).
+  bool start_pending_ = false;               ///< A reply was staged that is followed by the start of the application.
 };
 
 }  // namespace kite::loader

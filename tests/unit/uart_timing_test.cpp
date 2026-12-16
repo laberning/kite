@@ -30,4 +30,39 @@ TEST(UartTiming, ExactDivisionIsNotRoundedUp) { EXPECT_EQ(uart_char_time_us(1000
 
 TEST(UartTiming, AZeroBaudRateGivesZeroNotADivisionByZero) { EXPECT_EQ(uart_char_time_us(0), 0u); }
 
+TEST(TxIdleGap, IsTwoCharacterTimes) {
+  EXPECT_EQ(TX_IDLE_CHARS, 2u);
+  EXPECT_EQ(tx_idle_gap_us(1000000), 20u);
+  EXPECT_EQ(tx_idle_gap_us(115200), 174u);  // two characters of 86.81 µs, each rounded up
+  EXPECT_EQ(tx_idle_gap_us(0), 0u);
+}
+
+TEST(TxIdleGate, IsOpenUntilArmedAndAfterTheGapHasPassed) {
+  TxIdleGate gate;
+  EXPECT_TRUE(gate.open(0)) << "a link that never took its pin has nothing to wait for";
+  gate.arm(1000, 20);
+  EXPECT_FALSE(gate.open(1000));
+  EXPECT_FALSE(gate.open(1019));
+  EXPECT_TRUE(gate.open(1020));
+  EXPECT_TRUE(gate.open(5000));
+}
+
+TEST(TxIdleGate, WaitsTheSameAcrossTheClockWrap) {
+  TxIdleGate gate;
+  gate.arm(0xFFFFFFF0u, 20);
+  EXPECT_FALSE(gate.open(0xFFFFFFFFu));
+  EXPECT_FALSE(gate.open(3));
+  EXPECT_TRUE(gate.open(4));
+}
+
+TEST(TxIdleGate, StaysOpenWhenTheElapsedTimeWrapsLongAfterwards) {
+  TxIdleGate gate;
+  gate.arm(1000, 20);
+  EXPECT_TRUE(gate.open(1020));
+  EXPECT_TRUE(gate.open(1005))  // 2^32 + 5 µs after arm() on the wrapping clock: the elapsed time reads 5 again
+      << "a gate that has opened does not close when the clock wraps";
+  gate.arm(5000, 20);
+  EXPECT_FALSE(gate.open(5001)) << "a new arm() waits again";
+}
+
 }  // namespace

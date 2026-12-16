@@ -6,6 +6,7 @@
 /// @ingroup kite_sim
 
 #include "core/codec/frame.h"
+#include "sim/lead_counter.h"
 #include "sim/sim_air.h"
 #include "sim/sim_device.h"
 #include "sim/trace.h"
@@ -46,9 +47,10 @@ bool parse_request(const std::string &line, Request &out, std::string &error);
 
 /// @brief Runs requests on a SimDevice and turns what the device wrote into `frame` lines.
 ///
-/// Every reply is the messages the co-processor wrote meanwhile, one `frame LINK T HEX` line each
-/// (HEX the decoded message, T the µs it was written at), then the request's own data lines, then
-/// `ok`; a request that fails is answered with one line `error TEXT` and changes nothing.
+/// Every reply is the messages the co-processor wrote meanwhile, one `frame LINK T HEX LEAD` line each
+/// (HEX the decoded message, T the µs it was written at, LEAD the `0x00` bytes written in front of it, see
+/// LeadCounter), then the request's own data lines, then `ok`; a request that fails is answered with one line
+/// `error TEXT` and changes nothing.
 ///
 /// The host's bytes reach the device through host_bytes(), which also records each valid host
 /// command in the trace. What the device writes is deframed here, because the runner wants
@@ -75,6 +77,7 @@ class Control {
   Trace *trace_;                                        ///< Where messages are recorded, or null.
   codec::Deframer host_deframers_[SimDevice::LINKS];    ///< Per link: the host's stream, for the trace.
   codec::Deframer device_deframers_[SimDevice::LINKS];  ///< Per link: the device's stream, into messages.
+  LeadCounter device_leads_[SimDevice::LINKS];          ///< Per link: the delimiters the device wrote in front of each.
 };
 
 }  // namespace kite::sim

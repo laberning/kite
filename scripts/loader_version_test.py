@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import loader_version  # noqa: E402
 
 #: The version and the hash of the loader's sources that carry it. Change both, together, with a change to the loader.
-RELEASED_VERSION = "1.0.1"
-RELEASED_SOURCES_SHA256 = "2dcc4a74210dba0753bf50236b90f5de02287c0c73b9f149aa7387c61830f6fc"
+RELEASED_VERSION = "1.1.0"
+RELEASED_SOURCES_SHA256 = "d1a26af163dafa9438633e1e7964ae754b6316f48e6773e74866e1296cfdb8b7"
 
 
 class LoaderVersion(unittest.TestCase):

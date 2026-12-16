@@ -106,6 +106,33 @@ TEST_F(HostLinksTest, ASecondLinkBeyondTheMaximumIsRefused) {
   EXPECT_EQ(links.add_link(third), HostLinks::NO_LINK);
 }
 
+TEST_F(HostLinksTest, EveryFrameItWritesStartsWithADelimiter) {
+  const uint8_t body[2] = {0, 0};
+  boot_ready(body, sizeof(body));
+  uart.to_core_.insert(uart.to_core_.end(), {0x00});  // an empty frame in front of the commands: no frame
+  for (uint8_t seq = 1; seq <= 3; seq++) {
+    const auto command = hello(seq);
+    uart.to_core_.insert(uart.to_core_.end(), command.begin(), command.end());
+  }
+  for (int i = 0; i < 6; i++)
+    pass();
+  const auto leads = leading_delimiters(uart.from_core_);
+  ASSERT_GE(leads.size(), 2U) << "the boot ready and a reply at least";
+  EXPECT_EQ(leads, std::vector<size_t>(leads.size(), 1U));
+  EXPECT_EQ(uart.from_core_.front(), 0x00) << "the stream starts with the delimiter of the boot ready";
+  EXPECT_EQ(leading_delimiters(usb.from_core_), (std::vector<size_t>{1U})) << "the other link's boot ready too";
+}
+
+TEST_F(HostLinksTest, ALeadingDelimiterFromTheHostIsNeitherAnErrorNorACommand) {
+  uart.to_core_.push_back(0x00);
+  uart.to_core_.push_back(0x00);
+  for (int i = 0; i < 3; i++)
+    pass();
+  EXPECT_EQ(stats.link_err, 0U);
+  EXPECT_TRUE(handler.seqs.empty());
+  EXPECT_TRUE(uart.from_core_.empty());
+}
+
 TEST_F(HostLinksTest, BootReadyGoesToEveryLinkWithCounterZero) {
   const uint8_t body[2] = {0, 0};
   boot_ready(body, sizeof(body));

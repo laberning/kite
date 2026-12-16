@@ -107,7 +107,7 @@ TEST(LoaderReady, WithoutAnApplicationItIsTheSpecVectorByteForByte) {
 
 TEST(LoaderReady, WithAnApplicationItIsTheSpecVectorByteForByte) {
   // ready_loader_with_app: the same loader after `enter_loader` (reset cause soft), reply limit 30000 ms, and the
-  // application 0.2.0 speaking protocol 0.11.
+  // application 0.2.0 speaking the protocol of the build.
   sim::SimFlash flash(TestLayout::STATE_ORIGIN, 1 + TestLayout::APP_PAGES);
   loader::LoaderCore setup({"0.1.0", "itsybitsy-nrf52840", 30000}, TestLayout::layout(), flash,
                            bridle::ResetCause::SOFT);

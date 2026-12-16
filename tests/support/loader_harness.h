@@ -38,11 +38,11 @@ inline constexpr const char *TEST_BOARD = "test-board";
 
 /// A firmware image: the application and the header that describes it.
 struct TestImage {
-  std::vector<uint8_t> body;       ///< The application.
-  std::string board = TEST_BOARD;  ///< The board the header names.
-  std::string version = "1.2.3";   ///< The firmware version the header names.
-  uint8_t proto_major = 0;         ///< `app_proto_major`.
-  uint8_t proto_minor = 11;        ///< `app_proto_minor`.
+  std::vector<uint8_t> body;                  ///< The application.
+  std::string board = TEST_BOARD;             ///< The board the header names.
+  std::string version = "1.2.3";              ///< The firmware version the header names.
+  uint8_t proto_major = 0;                    ///< `app_proto_major`.
+  uint8_t proto_minor = bridle::PROTO_MINOR;  ///< `app_proto_minor`: the protocol the build speaks.
 
   /// An application of @p length bytes whose contents depend on @p seed.
   static TestImage of(size_t length, uint8_t seed = 1) {

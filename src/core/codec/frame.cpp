@@ -43,12 +43,23 @@ size_t encode_frame(uint8_t msg_type, uint8_t seq, const uint8_t *body, size_t b
   const size_t n = cobs_encode(decoded, body_len + MIN_DECODED, wire, cap - 1);
   if (n == 0)
     return 0;
-  wire[n] = 0x00;
+  wire[n] = DELIMITER;
+  return n + 1;
+}
+
+size_t encode_link_frame(uint8_t msg_type, uint8_t seq, const uint8_t *body, size_t body_len, uint8_t *wire,
+                         size_t cap) {
+  if (cap == 0)
+    return 0;
+  const size_t n = encode_frame(msg_type, seq, body, body_len, wire + 1, cap - 1);
+  if (n == 0)
+    return 0;
+  wire[0] = DELIMITER;
   return n + 1;
 }
 
 Deframer::Result Deframer::feed(uint8_t byte) {
-  if (byte != 0x00) {
+  if (byte != DELIMITER) {
     // An oversized frame is swallowed up to its delimiter rather than cut, so what follows it
     // still parses from a frame boundary.
     if (frame_len_ < sizeof(frame_)) {
@@ -63,7 +74,7 @@ Deframer::Result Deframer::feed(uint8_t byte) {
   frame_len_ = 0;
   overflow_ = false;
   if (len == 0)
-    return Result::NONE;  // back-to-back delimiters carry no frame
+    return Result::NONE;  // back-to-back delimiters, a leading one included, carry no frame (spec §2.2)
   if (overflow || !cobs_decode(frame_, len, decoded_, sizeof(decoded_), decoded_len_) ||
       !parse_message(decoded_, decoded_len_, message_))
     return Result::INVALID;

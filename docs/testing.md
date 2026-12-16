@@ -91,13 +91,14 @@ reset. Releases are cut with `make release-files`; run it after `make build-all`
 
 ## What checks what
 
-The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#11-conformance)), implemented once in the runner
+The checks are the spec's ([§11](https://github.com/laberning/bridle/blob/bridle-v0.12.0/SPECIFICATION.md#11-conformance)), implemented once in the runner
 `bridle-conformance` (the Bridle wheel). Kite's own C++ tests never repeat a
 check's pass criterion; they cover what a check cannot observe.
 
 | Check or scenario | `make conformance-sim` | Kite's C++ tests as well |
 |---|---|---|
 | C1, C3, C5, C9 (link only) | yes | dispatcher tests: every vector, every check order stage |
+| C12 (a delimiter in front of every frame) | yes: the simulator reports the delimiters in front of each frame | host link and loader link tests: every frame starts with `0x00`, the boot `ready` included; the idle-gap tests |
 | Q1, Q2, Q3 (SFD, FCS, TX) | yes, on the simulated air | radio and simulator tests |
 | Q4 (strobe) and the strobe scenarios | yes | strobe tests: both io vectors, late and skipped slots; white-box drift test |
 | Q5, Q6, C2 (turnaround, retune guard, ordering) | yes | radio tests, one per rule |
@@ -184,7 +185,7 @@ The commands below use the tools of the pinned Bridle wheel: `make tools`, then 
 
 The checks that need the air run on two boards: the device under test (DUT) and a reference radio,
 both running Kite. The runner's `--ref-port` turns the second board into the air
-([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
+([spec §11](https://github.com/laberning/bridle/blob/bridle-v0.12.0/SPECIFICATION.md#11-conformance)); every check is the one `make conformance-sim` runs, so a result on
 the bench and one in the simulator mean the same thing.
 
 **Set-up.** Two nRF52840 boards on USB, a few centimetres apart with their antennas facing (the radio
@@ -218,8 +219,8 @@ COMMON="--boot-timeout-s 20 --path-loss-db 35"
 
 # The link checks over USB (the loader's are skipped), then over the UART (the adapter), where they run too. Add
 # `--baud N` to a UART run when the DUT was built with KITE_UART_BAUD=N (a host or adapter that cannot run 1 Mbaud)
-bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C3,C5,C9,C11,L1
-bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9,C11,L1
+bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C3,C5,C9,C11,C12,L1
+bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9,C11,C12,L1
 
 # The air-side checks, with the second board as the reference radio
 bridle-conformance --port $DUT --ref-port $REF $COMMON \
@@ -548,7 +549,7 @@ A recording is a conversation with a real co-processor, so it is migrated to a l
 again: `build/tools/venv/bin/bridle-session migrate FILE` rewrites one file in place and a file already at the
 current version is left alone. A trace becomes a recording with the package of the release it was taken with, and
 is migrated afterwards. The rules, the `migrated` block and what a refusal means are in the specification's
-[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#121-traces-and-session-recordings).
+[traces and session recordings](https://github.com/laberning/bridle/blob/bridle-v0.12.0/SPECIFICATION.md#121-traces-and-session-recordings).
 `make session-replay` plays every recording whose protocol version the host rule accepts and prints each one it
 refuses as `SKIPPED` by name, with a `skipped: N` line at the end; a release is cut only with `skipped: 0`.
 

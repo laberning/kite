@@ -42,7 +42,7 @@ Each release has two files per board: `kite-<version>-<image>.uf2`, which instal
 
 ## Status
 
-Kite implements every command and event of Bridle protocol 0.11 for both radios and passes the specification's
+Kite implements every command and event of Bridle protocol 0.12 for both radios and passes the specification's
 conformance checks on a simulator. Every board build puts the protocol's update loader in front of Kite
 ([ADR 0017](docs/adr/0017-the-loader-and-the-application-share-a-fixed-flash-layout.md),
 [ADR 0018](docs/adr/0018-the-loader-serves-the-update-messages-and-never-hangs.md)); its rules pass the conformance
