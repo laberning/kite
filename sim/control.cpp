@@ -369,10 +369,12 @@ void Control::collect_frames_(std::vector<std::string> &out) {
     for (const SimLink::Chunk &chunk : device_.link(link).take_output()) {
       for (uint8_t byte : chunk.bytes) {
         codec::Deframer &deframer = device_deframers_[link];
+        device_leads_[link].feed(byte);
         if (deframer.feed(byte) != codec::Deframer::Result::MESSAGE)
           continue;
         out.push_back("frame " + std::to_string(link) + " " + std::to_string(chunk.t_us) + " " +
-                      to_hex(deframer.decoded(), deframer.decoded_len()));
+                      to_hex(deframer.decoded(), deframer.decoded_len()) + " " +
+                      std::to_string(device_leads_[link].lead()));
         if (trace_ != nullptr && link == 0)
           trace_->message('<', chunk.t_us, deframer.decoded(), deframer.decoded_len());
       }

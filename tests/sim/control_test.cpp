@@ -231,6 +231,8 @@ TEST_F(ControlTest, NowReportsTheTimeAndTheBootReadyComesFirstOnBothLinks) {
   ASSERT_EQ(frames.size(), 2U);
   EXPECT_EQ(frames[0].rfind("frame 0 0 80", 0), 0U) << frames[0];  // link 0, at 0 µs, a `ready` (0x80)
   EXPECT_EQ(frames[1].rfind("frame 1 0 80", 0), 0U) << frames[1];
+  for (const std::string &line : frames)
+    EXPECT_EQ(line.substr(line.rfind(' ')), " 1") << "one delimiter in front of the message (spec §11.1): " << line;
 }
 
 TEST_F(ControlTest, AHostCommandIsAnsweredAtTheTimeItIsTakenIn) {

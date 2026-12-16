@@ -20,7 +20,7 @@ uint8_t HostLinks::add_link(hal::LinkHal &link) {
 }
 
 void HostLinks::stage(Port &port, uint8_t msg_type, const uint8_t *body, size_t len) {
-  port.out_len = codec::encode_frame(msg_type, port.event_seq++, body, len, port.out, sizeof(port.out));
+  port.out_len = codec::encode_link_frame(msg_type, port.event_seq++, body, len, port.out, sizeof(port.out));
   port.out_pos = 0;
 }
 

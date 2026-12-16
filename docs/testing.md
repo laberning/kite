@@ -98,6 +98,7 @@ check's pass criterion; they cover what a check cannot observe.
 | Check or scenario | `make conformance-sim` | Kite's C++ tests as well |
 |---|---|---|
 | C1, C3, C5, C9 (link only) | yes | dispatcher tests: every vector, every check order stage |
+| C12 (a delimiter in front of every frame) | yes: the simulator reports the delimiters in front of each frame | host link and loader link tests: every frame starts with `0x00`, the boot `ready` included; the idle-gap tests |
 | Q1, Q2, Q3 (SFD, FCS, TX) | yes, on the simulated air | radio and simulator tests |
 | Q4 (strobe) and the strobe scenarios | yes | strobe tests: both io vectors, late and skipped slots; white-box drift test |
 | Q5, Q6, C2 (turnaround, retune guard, ordering) | yes | radio tests, one per rule |
@@ -218,8 +219,8 @@ COMMON="--boot-timeout-s 20 --path-loss-db 35"
 
 # The link checks over USB (the loader's are skipped), then over the UART (the adapter), where they run too. Add
 # `--baud N` to a UART run when the DUT was built with KITE_UART_BAUD=N (a host or adapter that cannot run 1 Mbaud)
-bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C3,C5,C9,C11,L1
-bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9,C11,L1
+bridle-conformance --port $DUT --boot-timeout-s 20 --checks C1,C3,C5,C9,C11,C12,L1
+bridle-conformance --port /dev/ttyUSB0 --checks C1,C3,C5,C9,C11,C12,L1
 
 # The air-side checks, with the second board as the reference radio
 bridle-conformance --port $DUT --ref-port $REF $COMMON \

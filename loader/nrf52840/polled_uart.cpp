@@ -50,6 +50,7 @@ void PolledUart::begin() {
   ports::nrf52840::start_rx_counter(UART);
 
   UART->ENABLE = UARTE_ENABLE_ENABLE_Enabled;
+  tx_gate_.arm(clock_now_us(), core::tx_idle_gap_us(ports::nrf52840::UART_BAUD));  // the pin is the UARTE's from here
   UART->EVENTS_RXDRDY = 0;
   UART->EVENTS_ENDTX = 0;
   UART->EVENTS_ENDRX = 0;
@@ -129,6 +130,8 @@ size_t PolledUart::read(uint8_t *buffer, size_t capacity) { return rx_.read(buff
 size_t PolledUart::write(const uint8_t *data, size_t length) {
   if (tx_busy_ && UART->EVENTS_ENDTX == 0)
     return 0;
+  if (!tx_gate_.open(clock_now_us()))
+    return 0;  // the line has not yet been idle for two character times since begin() (spec §2.2)
   const size_t accepted = std::min(length, TX_CAPACITY);
   if (accepted == 0)
     return 0;

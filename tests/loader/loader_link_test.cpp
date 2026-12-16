@@ -7,6 +7,7 @@
 #include "sim/sim_clock.h"
 #include "sim/sim_link.h"
 #include "support/loader_harness.h"
+#include "support/wire.h"
 
 #include <gtest/gtest.h>
 
@@ -58,6 +59,24 @@ TEST_F(LoaderLinkTest, TheBootReadyIsTheFirstMessageWithCounterZero) {
   ASSERT_EQ(messages.size(), 1U);
   EXPECT_EQ(messages[0][0], static_cast<uint8_t>(MsgType::READY));
   EXPECT_EQ(messages[0][1], 0);
+}
+
+TEST_F(LoaderLinkTest, EveryFrameItWritesStartsWithADelimiterTheBootReadyIncluded) {
+  std::vector<uint8_t> stream;
+  const auto collect = [&] {
+    loader->poll();
+    for (const sim::SimLink::Chunk &chunk : link.take_output())
+      stream.insert(stream.end(), chunk.bytes.begin(), chunk.bytes.end());
+  };
+  collect();
+  ASSERT_EQ(stream.front(), 0x00) << "the boot ready starts with a delimiter";
+  for (uint8_t seq = 1; seq <= 3; seq++) {
+    host_sends(MsgType::HELLO, seq);
+    collect();
+  }
+  host_sends(MsgType::FW_END, 4);  // refused with an error: a reply of another kind
+  collect();
+  EXPECT_EQ(test::leading_delimiters(stream), std::vector<size_t>(5, 1U)) << "the boot ready and four replies";
 }
 
 TEST_F(LoaderLinkTest, EveryMessageWrittenCountsUpFromZero) {

@@ -4,6 +4,7 @@
 /// @brief The loader's UART: the Bridle binding (spec §2.1) on UARTE1, polled, continuous EasyDMA reception.
 /// @ingroup kite_loader
 
+#include "core/uart_timing.h"
 #include "hal/link_hal.h"
 #include "polled_receiver.h"
 #include "ports/nrf52840/gpio.h"
@@ -43,8 +44,10 @@ class UarteRegs {
 /// Losses are counted (rx_lost()), and a frame a loss hit fails its CRC and is asked for again (spec §7).
 ///
 /// **Transmission.** write() copies into a buffer and starts one DMA transfer; it returns 0 while the previous one
-/// runs. tx_idle() is true one character time after the end of the last transfer, as in the application's link
-/// (`UarteLink`): `ENDTX` does not promise that the last stop bit has left the pin.
+/// runs, and until two character times have passed since begin() took the pin (spec §2.2), so the boot `ready` never
+/// starts in the pin's first moments (the loader offers it again on every pass). tx_idle() is true one character time
+/// after the end of the last transfer, as in the application's link (`UarteLink`): `ENDTX` does not promise that the
+/// last stop bit has left the pin.
 ///
 /// **Hand-over.** stop() stops the receiver, the transmitter, the shortcut, the byte counter and the PPI channels
 /// and disables the UARTE, so no DMA writes into RAM that the application is about to use. It does not restore reset
@@ -53,7 +56,7 @@ class UarteRegs {
 /// tx_idle() before it hands over, so no transmission is under way.
 class PolledUart final : public hal::LinkHal {
  public:
-  /// Bytes one write() can take; the longest wire frame (`codec::MAX_WIRE`) fits.
+  /// Bytes one write() can take; a write that does not fit is taken in parts.
   static constexpr size_t TX_CAPACITY = 160;
 
   /// A link on @p rx_pin and @p tx_pin (nRF pin numbers). Touches no hardware until begin().
@@ -78,6 +81,7 @@ class PolledUart final : public hal::LinkHal {
   UarteRegs regs_;                       ///< The receiver's registers.
   PolledReceiver<UarteRegs> rx_;         ///< The reception (see the class text).
   uint8_t tx_buffer_[TX_CAPACITY] = {};  ///< The bytes of the transfer in flight.
+  core::TxIdleGate tx_gate_;             ///< Holds the first write back until the idle gap since begin() has passed.
   mutable bool tx_busy_ = false;         ///< A transfer was started and tx_idle() has not yet seen its end settle.
   mutable bool endtx_seen_ = false;      ///< tx_idle() has seen `ENDTX` of the transfer in flight.
   mutable uint32_t endtx_seen_us_ = 0;   ///< When tx_idle() first saw that `ENDTX`, on the loader clock.

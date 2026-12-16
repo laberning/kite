@@ -102,6 +102,66 @@ TEST(Deframer, RecoversAfterGarbageAndOversizeFrames) {
   EXPECT_EQ(d.feed(0x00), Deframer::Result::NONE) << "back-to-back delimiters carry no frame";
 }
 
+TEST(EncodeLinkFrame, IsTheFrameWithADelimiterInFrontOfIt) {
+  const uint8_t body[] = {1, 2, 3};
+  uint8_t frame[MAX_WIRE];
+  uint8_t link_frame[MAX_LINK_FRAME];
+  const size_t n = encode_frame(0x84, 9, body, sizeof(body), frame, sizeof(frame));
+  const size_t m = encode_link_frame(0x84, 9, body, sizeof(body), link_frame, sizeof(link_frame));
+  ASSERT_GT(n, 0u);
+  ASSERT_EQ(m, n + 1);
+  EXPECT_EQ(link_frame[0], 0x00) << "spec §2.2: a frame starts with a delimiter";
+  EXPECT_EQ(link_frame[m - 1], 0x00) << "and ends with one";
+  EXPECT_TRUE(std::equal(frame, frame + n, link_frame + 1))
+      << "encode_frame() is unchanged: every vector keeps its wire";
+}
+
+TEST(EncodeLinkFrame, TheLargestMessageFitsMaxLinkFrame) {
+  uint8_t body[MAX_BODY];
+  std::fill(body, body + sizeof(body), 0x55);
+  uint8_t link_frame[MAX_LINK_FRAME];
+  const size_t n = encode_link_frame(0x89, 1, body, MAX_BODY, link_frame, sizeof(link_frame));
+  ASSERT_GT(n, 0u);
+  EXPECT_EQ(encode_link_frame(0x89, 1, body, MAX_BODY, link_frame, n - 1), 0u) << "no room for both delimiters";
+  EXPECT_EQ(encode_link_frame(0x89, 1, body, MAX_BODY + 1, link_frame, sizeof(link_frame)), 0u);
+  EXPECT_EQ(encode_link_frame(0x89, 1, body, 0, link_frame, 0), 0u);
+}
+
+TEST(Deframer, ANoiseByteBeforeALeadingDelimiterIsOneDroppedFrameAndTheFrameDecodes) {
+  const uint8_t body[] = {0};
+  uint8_t link_frame[MAX_LINK_FRAME];
+  const size_t n = encode_link_frame(static_cast<uint8_t>(msg::MsgType::RX_ON), 7, body, sizeof(body), link_frame,
+                                     sizeof(link_frame));
+  ASSERT_GT(n, 0u);
+  Deframer d;
+  EXPECT_EQ(d.feed(0x02), Deframer::Result::NONE);  // noise, as a floating line gives
+  EXPECT_EQ(d.feed(link_frame[0]), Deframer::Result::INVALID)
+      << "the leading delimiter ends the noise: one dropped frame";
+  Deframer::Result last = Deframer::Result::NONE;
+  for (size_t i = 1; i < n; i++)
+    last = d.feed(link_frame[i]);
+  ASSERT_EQ(last, Deframer::Result::MESSAGE);
+  EXPECT_EQ(d.message().seq, 7);
+}
+
+TEST(Deframer, ANoiseByteBeforeAFrameWithoutALeadingDelimiterLosesTheFrame) {
+  const uint8_t body[] = {0};
+  uint8_t wire[MAX_WIRE];
+  const size_t n = encode_frame(static_cast<uint8_t>(msg::MsgType::RX_ON), 7, body, sizeof(body), wire, sizeof(wire));
+  Deframer d;
+  (void) d.feed(0x02);
+  Deframer::Result last = Deframer::Result::NONE;
+  for (size_t i = 0; i < n; i++)
+    last = d.feed(wire[i]);
+  EXPECT_EQ(last, Deframer::Result::INVALID) << "the noise and the frame are one invalid frame";
+}
+
+TEST(Deframer, EmptyFramesAreNoFrame) {
+  Deframer d;
+  for (int i = 0; i < 5; i++)
+    EXPECT_EQ(d.feed(0x00), Deframer::Result::NONE);
+}
+
 TEST(EncodeFrame, RefusesAnOversizeBody) {
   uint8_t body[MAX_BODY + 1] = {};
   uint8_t wire[MAX_WIRE + 8];

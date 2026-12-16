@@ -13,6 +13,6 @@
 namespace kite::loader {
 
 /// The loader's version, ASCII, at most 32 bytes (the `fw_version` bound of the protocol).
-static constexpr const char *kLoaderVersion = "1.0.1";
+static constexpr const char *kLoaderVersion = "1.1.0";
 
 }  // namespace kite::loader

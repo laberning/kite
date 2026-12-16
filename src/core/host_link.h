@@ -137,7 +137,7 @@ class HostLinks {
     size_t in_pos{0};                       ///< Next byte of @ref in to feed.
     bool pending{false};                    ///< A complete message waits in the deframer for the backpressure gate.
     uint8_t event_seq{0};                   ///< Event counter of the next message written (spec §2.2).
-    uint8_t out[codec::MAX_WIRE]{};         ///< The frame being written.
+    uint8_t out[codec::MAX_LINK_FRAME]{};   ///< The frame being written, its leading delimiter included.
     size_t out_len{0};                      ///< Bytes in @ref out; 0 when nothing is staged.
     size_t out_pos{0};                      ///< Bytes of @ref out the link has accepted.
     uint8_t boot_ready[codec::MAX_BODY]{};  ///< The body of this link's boot `ready`, for staging it again.

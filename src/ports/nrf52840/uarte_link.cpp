@@ -47,6 +47,7 @@ void UarteLink::begin() {
   start_rx_counter(UART);  // before the receiver starts, so no byte is missed
 
   UART->ENABLE = UARTE_ENABLE_ENABLE_Enabled;
+  tx_gate_.arm(clock_.now_us(), core::tx_idle_gap_us(UART_BAUD));  // the pin is the UARTE's from here (spec §2.2)
 
   UART->EVENTS_RXDRDY = 0;
   UART->EVENTS_ENDTX = 0;
@@ -113,6 +114,8 @@ size_t UarteLink::write(const uint8_t *data, size_t length) {
   // the stop-bit wait of tx_idle() is for the reboot drain only and never delays a transfer.
   if (tx_busy_ && UART->EVENTS_ENDTX == 0)
     return 0;
+  if (!tx_gate_.open(clock_.now_us()))
+    return 0;  // the line has not yet been idle for two character times since begin() (spec §2.2)
   const size_t accepted = std::min(length, TX_CAPACITY);
   if (accepted == 0)
     return 0;

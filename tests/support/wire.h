@@ -7,6 +7,7 @@
 
 #include "core/codec/frame.h"
 #include "core/codec/messages.h"
+#include "sim/lead_counter.h"
 #include "support/vectors.h"
 
 #include <gtest/gtest.h>
@@ -87,6 +88,20 @@ inline std::vector<Wire> read_messages(const std::vector<uint8_t> &stream) {
       const codec::Message &m = deframer.message();
       out.push_back({m.msg_type, m.seq, std::vector<uint8_t>(m.body, m.body + m.body_len)});
     }
+  }
+  return out;
+}
+
+/// The delimiters a sender wrote in front of each valid message of @p stream, in order (sim::LeadCounter): 1 for each
+/// frame of a sender that follows spec §2.2, 0 for one that writes `COBS · 0x00` only.
+inline std::vector<size_t> leading_delimiters(const std::vector<uint8_t> &stream) {
+  std::vector<size_t> out;
+  codec::Deframer deframer;
+  sim::LeadCounter leads;
+  for (uint8_t byte : stream) {
+    leads.feed(byte);
+    if (deframer.feed(byte) == codec::Deframer::Result::MESSAGE)
+      out.push_back(leads.lead());
   }
   return out;
 }
